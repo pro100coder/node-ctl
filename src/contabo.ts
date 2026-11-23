@@ -36,7 +36,8 @@ export async function power(env: Env, a: Account, name: string, action: 'start' 
   const answer = (await compute(env, t, `/v1/compute/instances?size=100&displayName=${encodeURIComponent(name)}`)) as { data?: Instance[] } | null;
   const id = answer?.data?.find((d) => d.displayName === name)?.instanceId;
   if (id == null) throw new Error(`no Contabo instance named ${name}`);
-  await compute(env, t, `/v1/compute/instances/${String(id)}/actions/${action}`, { method: 'POST' });
+  // '{}': Contabo answers 400 to a JSON POST without a body
+  await compute(env, t, `/v1/compute/instances/${String(id)}/actions/${action}`, { method: 'POST', body: '{}' });
 }
 
 // contabo.sh wait: until the instance has finished provisioning, 15 minutes at most. Until then a

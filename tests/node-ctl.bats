@@ -512,7 +512,7 @@ contabo() { config '.contabo.cb = {"client_id": "ci", "client_secret": "cs", "us
   run "$RAE" stop dev1
   [ "$status" -eq 0 ]
   [ "$(inv dev1 .state)" = stopped ]
-  grep -q "http: POST .*compute/instances/99/actions/stop" "$STUB_LOG"
+  grep -q "http: POST .*compute/instances/99/actions/stop .*body={}" "$STUB_LOG"
   ! grep -q "actions/create_image" "$STUB_LOG" || false # the disk stays where it is; there is nothing to snapshot
   ! grep -q "tailscale logout" "$STUB_LOG" || false     # the instance comes back with its node, so it keeps it
   ! grep -q "tailnet/-/devices" "$STUB_LOG" || false
