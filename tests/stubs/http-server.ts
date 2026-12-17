@@ -15,6 +15,7 @@
 // Behaviour (named after the curl stub of the bash CLI): STUB_CURL_BODY answers everything, STUB_FAIL=curl
 // rejects everything with 401, curl-devices rejects */devices with 403, STUB_CURL_FAIL_ONCE=<suffix> drops
 // the first request whose URL ends in it, STUB_CONTABO_STATUS / STUB_CONTABO_ADDONS shape the instance list.
+// Contabo answers 400 to a JSON POST without a body, as the real API does.
 // Releases come from the directory STUB_RELEASES: its file tag names the latest, every other file is an asset of it.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
@@ -75,6 +76,9 @@ const serve = (name: string, base: string) => createServer((req, res) => {
     const body = raw ? ` body=${compact(raw, req.headers['content-type'] ?? '')}` : '';
     appendFileSync(log, `http: ${req.method} ${url.href}${auth(req.headers.authorization)}${body}\n`);
     if (name === 'releases') return release(req.url ?? '/', res);
+    // Contabo refuses a bodiless JSON POST this way (seen 2026-11; a GET passes): the power actions once sent none.
+    if (name === 'contabo' && req.method === 'POST' && !raw && (req.headers['content-type'] ?? '').startsWith('application/json'))
+      return void res.writeHead(400, { 'content-type': 'application/json' }).end('{"statusCode":400,"message":"Body cannot be empty when content-type is set to \'application/json\'"}');
 
     const fail = (code: number): void => void res.writeHead(code, { 'content-type': 'application/json' }).end('{"error":"stub"}');
     const failing = ` ${env.STUB_FAIL ?? ''} `;
