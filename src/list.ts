@@ -5,6 +5,7 @@ import type { Handler } from './cli.ts';
 import { accounts, loadConfig, type Config } from './config.ts';
 import { UserError } from './errors.ts';
 import { machineNames, readMachine, toJson } from './inventory.ts';
+import { hostInfo, ram, type HostInfo } from './libvirt.ts';
 import { paths } from './paths.ts';
 import type { Progress } from './progress/progress.ts';
 import { spawn } from './proc.ts';
@@ -25,11 +26,22 @@ export function table(rows: string[][], color: boolean): string {
   return [`${b}${cells(rows[0]!)}${n}`, `${d}${'─'.repeat(width)}${n}`, ...rows.slice(1).map(cells)].map((l) => `${l}\n`).join('');
 }
 
+// What a libvirt host answers, undefined when it does not: list and accounts show what they have without it.
+const readHost = (config: Config, env: Env, tag: string): Promise<HostInfo | undefined> => hostInfo({ config, env }, tag).catch(() => undefined);
+
 // tf_machines: the addresses Terraform knows, every account merged. No state yet (or no terraform init):
-// that account adds nothing.
-async function addresses(config: Config, home: string, progress: Progress, env: Env): Promise<Addrs> {
+// that account adds nothing. A libvirt host knows its VMs' NAT addresses itself; there is no IPv6 in its NAT.
+async function addresses(config: Config, home: string, progress: Progress, env: Env, servers: string): Promise<Addrs> {
   const all: Addrs = {};
+  for (const tag of Object.keys(config.libvirt)) {
+    const info = await readHost(config, env, tag);
+    for (const name of machineNames(servers)) {
+      const ipv4 = readMachine(servers, name).account === tag ? info?.domains[name]?.ipv4 : undefined;
+      if (ipv4) all[name] = { ipv4 };
+    }
+  }
   for (const tag of accounts(config)) {
+    if (Object.hasOwn(config.libvirt, tag)) continue;
     const r = await tfAccount({ config, home, progress, capture: true, env }, tag, ['output', '-json']);
     try {
       Object.assign(all, (JSON.parse(r.stdout) as { machines?: { value?: Addrs } }).machines?.value ?? {});
@@ -82,7 +94,7 @@ export const list: Handler = async ({ args, progress, io }) => {
     return;
   }
   const machines = names.map((name) => ({ name, m: readMachine(p.servers, name) }));
-  const tf = await addresses(config, p.home, progress, io.env);
+  const tf = await addresses(config, p.home, progress, io.env, p.servers);
   const ts = await peers(io.env);
   const stops = await stopTimes({ p, env: io.env });
   const stopping = new Set<string>();
@@ -135,8 +147,8 @@ export const list: Handler = async ({ args, progress, io }) => {
 
 const USAGE = 'usage: node-ctl accounts [--json] | accounts add|edit [hetzner|contabo]';
 
-// The listing; add and edit are the init step of one cloud (init.ts).
-export function listAccounts(args: string[], config: Config, servers: string, out: { write(s: string): unknown }, color: boolean): void {
+// The listing; add and edit are the init step of one cloud (init.ts). A libvirt host also says what it has free.
+export async function listAccounts(args: string[], config: Config, servers: string, out: { write(s: string): unknown }, color: boolean, env: Env): Promise<void> {
   if (args[0] !== undefined && args[0] !== '--json') throw new UserError(USAGE);
   const json = args[0] === '--json';
   const counts: Record<string, number> = {};
@@ -144,11 +156,23 @@ export function listAccounts(args: string[], config: Config, servers: string, ou
     const tag = readMachine(servers, name).account ?? '';
     counts[tag] = (counts[tag] ?? 0) + 1;
   }
-  const rows = [
+  type Row = { provider: string; tag: string; machines: number; ram_free_gb?: number | null; pool_free_gb?: number | null };
+  const rows: Row[] = [
     ...Object.keys(config.hetzner).sort().map((tag) => ({ provider: 'hetzner', tag, machines: counts[tag] ?? 0 })),
     ...Object.keys(config.contabo).sort().map((tag) => ({ provider: 'contabo', tag, machines: counts[tag] ?? 0 })),
   ];
+  const free: Record<string, string> = {};
+  for (const tag of Object.keys(config.libvirt).sort()) {
+    const info = await readHost(config, env, tag);
+    const r = info && ram(info, config.libvirt[tag]!);
+    rows.push({ provider: 'libvirt', tag, machines: counts[tag] ?? 0, ram_free_gb: r ? Math.floor((r.room - r.held) * 10) / 10 : null, pool_free_gb: info?.freeGb ?? null });
+    free[tag] = info && r ? `RAM ${Math.floor((r.room - r.held) * 10) / 10}/${r.room}G, pool ${info.freeGb}/${info.poolGb}G` : 'unreachable';
+  }
+  const hosts = Object.keys(free).length > 0; // the column only when there is a host to fill it
   if (!rows.length) out.write(json ? '[]\n' : `no cloud account in ${config.file}: node-ctl accounts add\n`);
   else if (json) out.write(toJson(rows));
-  else out.write(table([['CLOUD', 'ACCOUNT', 'MACHINES'], ...rows.map((r) => [r.provider, r.tag, String(r.machines)])], color));
+  else {
+    const head = ['CLOUD', 'ACCOUNT', 'MACHINES', ...(hosts ? ['FREE'] : [])];
+    out.write(table([head, ...rows.map((r) => [r.provider, r.tag, String(r.machines), ...(hosts ? [free[r.tag] ?? '-'] : [])])], color));
+  }
 }

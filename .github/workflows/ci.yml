@@ -53,7 +53,7 @@ jobs:
       - run: PATH="/bin:$PATH" bash --version | head -1 && PATH="/bin:$PATH" bats tests
       - name: terraform test
         run: |
-          for root in terraform terraform/contabo; do
+          for root in terraform terraform/contabo terraform/libvirt; do
             terraform -chdir="$root" init -input=false -backend=false -lockfile=readonly
             terraform -chdir="$root" test
           done

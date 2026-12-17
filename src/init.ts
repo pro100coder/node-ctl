@@ -403,11 +403,14 @@ export const accountsCommand: Handler = async (ctx) => {
   const [sub, cloud = ''] = ctx.args;
   if (sub !== 'add' && sub !== 'edit') {
     const p = paths(ctx.io.env);
-    listAccounts(ctx.args, loadConfig(p.config, ctx.io.env), p.servers, ctx.io.stdout, ctx.io.color ?? false);
+    await listAccounts(ctx.args, loadConfig(p.config, ctx.io.env), p.servers, ctx.io.stdout, ctx.io.color ?? false, ctx.io.env);
     return;
   }
   const provider = cloud || (await menu(ctx.ui, 'cloud', { values: ['hetzner', 'contabo'], lines: [' hetzner', ' contabo'] }));
   if (provider === undefined) throw new UserError('aborted');
+  if (provider === 'libvirt') {
+    throw new UserError(`a libvirt host is added by hand: a libvirt.<tag> section in ${paths(ctx.io.env).config} (node-ctl.example.yaml shows one), then node-ctl check`);
+  }
   if (provider !== 'hetzner' && provider !== 'contabo') throw new UserError(`not a cloud: ${provider} (hetzner, contabo)`);
   const run = new Init(ctx, true, true); // an explicit add asks, where init would keep what already works
   ctx.progress.info(`Writing ${run.p.config} after every account; a failed check repeats the question, Ctrl-C keeps what is saved.`);

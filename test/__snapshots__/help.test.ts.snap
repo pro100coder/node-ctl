@@ -4,7 +4,7 @@ exports[`the usage and every page read as recorded 1`] = `
 "usage: node-ctl [--progress=auto|tty|plain|json] <command> [args]
   init [step ...]              ask for missing credentials, verify, write node-ctl.yaml
   check                        verify node-ctl.yaml, host tools and API credentials
-  accounts [--json]            the cloud accounts of node-ctl.yaml, with their machines
+  accounts [--json]            the accounts and libvirt hosts of node-ctl.yaml, with their machines
   accounts add|edit [hetzner|contabo]
                                add accounts of that cloud, or change what an existing tag holds
   create [name] [--account tag] [--type cx23] [--location nbg1] [--size GB] [--ports 22,80]
@@ -13,6 +13,7 @@ exports[`the usage and every page read as recorded 1`] = `
                                without --type a terminal gets the Hetzner price list, then the
                                location when several can take the chosen type
                                --size adds a Hetzner Volume at /mnt/volume (asked otherwise; 0 = none)
+                               on a libvirt host --type is one of its presets
   volume <name> <size>         add a Hetzner Volume at /mnt/volume to an existing machine (Hetzner only)
   ssh <name> [cmd ...]
   gitkey <name>                install the commit key on a machine that predates it or a rotation
@@ -25,24 +26,25 @@ exports[`the usage and every page read as recorded 1`] = `
                                without a name one row per running machine
   stop <name ...> | --all      Hetzner: delete the VPS, keep its disk (/data included) as a snapshot,
                                and its volume; Contabo: power the instance off (a monthly contract
-                               stays). --all: every running machine
+                               stays); libvirt: shut the VM down, its disk stays. --all: every running machine
   start <name ...> [--type [type]] [--till time] | --all
                                Hetzner: new VPS from that snapshot, the volume attached again;
-                               Contabo: power the instance on again
+                               Contabo, libvirt: power the instance (the VM) on again
                                --type boots it as another server type (the price list resize
                                scrolls; without a value it asks), Hetzner only: the new disk
                                must hold the snapshot
   restart <name>               reboot the same VPS through its provider, then wait until it answers
-  resize <name> [type] [--grow-disk|--keep-disk]   (Hetzner only)
-                               another server type: a scrolling price list (up/down, enter); asks about the disk
-  ports <name> [port ...]      show the public ports, or replace them (22 is always open)
+  resize <name> [type] [--grow-disk|--keep-disk]   (Hetzner, libvirt)
+                               another server type: a scrolling price list (up/down, enter); asks about the disk;
+                               on a libvirt host another preset
+  ports <name> [port ...]      show the public ports, or replace them (22 is always open; none on libvirt)
   expose <name>                show what Tailscale Funnel publishes from name
   expose <name> <port> [/path] publish name:port on the internet at https://<name>.<tailnet>.ts.net/path
   expose <name> --rm </path>
   backup <name>                restic snapshot of /data and /mnt/volume (containers pause briefly)
-  archive <name>               backup, then delete VPS, snapshot and volume
+  archive <name>               backup, then delete VPS (or VM), snapshot and volume
   restore <name> [snapshot] [--yes]  start if needed, then restore /data from restic
-  destroy <name> [--yes]       delete VPS, snapshot and volume (asks for confirmation); on Contabo
+  destroy <name> [--yes]       delete VPS (or VM), snapshot and volume (asks for confirmation); on Contabo
                                it cancels the contract, which Contabo bills to the end of the period
   apply [name ...]             terraform apply for the whole inventory, then the agent setup to name (every running one)
   update [--force]             replace this binary with the latest release, at the same path, once its sha256 matches
@@ -63,8 +65,10 @@ exports[`the usage and every page read as recorded: accounts 1`] = `
        node-ctl accounts add|edit [hetzner|contabo]
 
 Without arguments: the cloud accounts of node-ctl.yaml, their cloud, tag and how many machines
-each holds. add (or edit, the same dialogue) asks for one more account of that cloud, or new
-credentials for an existing tag, verifies them and runs terraform apply. Without a cloud it asks.
+each holds; a libvirt host also shows its RAM free for machines (its RAM minus reserve_ram_gb minus
+its running VMs) and its thin pool's free space. add (or edit, the same dialogue) asks for one more
+account of that cloud, or new credentials for an existing tag, verifies them and runs terraform apply.
+Without a cloud it asks. A libvirt host is added by hand under libvirt: in node-ctl.yaml.
 
 Options:
   --json     the listing as a JSON array
@@ -96,8 +100,8 @@ exports[`the usage and every page read as recorded: archive 1`] = `
 "usage: node-ctl archive <name>
 
 backup, then delete the VPS, the disk snapshot and the volume: only the restic snapshot is left and
-nothing is billed for the machine (on Contabo its contract is cancelled). node-ctl restore brings
-it back.
+nothing is billed for the machine (on Contabo its contract is cancelled; on a libvirt host the VM and
+its disk are deleted). node-ctl restore brings it back.
 "
 `;
 
@@ -144,8 +148,9 @@ exports[`the usage and every page read as recorded: check 1`] = `
 "usage: node-ctl check
 
 Verify, without changing anything: the host tools (terraform, ssh and restic), the ssh key and agent,
-node-ctl.yaml, every Hetzner and Contabo account's credentials, Tailscale and the restic bucket, then
-that a running machine answers over the tailnet.
+node-ctl.yaml, every Hetzner and Contabo account's credentials, every libvirt host (ssh as its user,
+cloud-localds, the seed directory, the thin pool, the base image, the default network), Tailscale and
+the restic bucket, then that a running machine answers over the tailnet.
 Exits 1 when something fails, with the command that fixes it.
 "
 `;
@@ -159,10 +164,13 @@ On a terminal it asks what an option does not answer: the name, the account when
 the server type (Hetzner: a price list with the locations that can take each type right now; Contabo:
 its product line-up), the location, whether to add a volume, and the public ports. Off a terminal
 the name is required, the defaults of node-ctl.yaml stand, there is no volume and only 22 is open.
+On a libvirt host the type is one of its presets (asked on a terminal when there are several), there
+is no location, no volume and no public port (publish with expose), and the host must have the RAM
+and the thin pool space for it.
 
 Options:
   --account tag     the account to create it in; its tag says the provider
-  --type type       server type (Hetzner, e.g. cx23) or product (Contabo)
+  --type type       server type (Hetzner, e.g. cx23), product (Contabo) or preset (libvirt)
   --location loc    location (Hetzner, e.g. nbg1) or region (Contabo)
   --size GB         a Hetzner Volume of that size at /mnt/volume; 0 = none (Hetzner only)
   --ports 22,80     public TCP ports (22 is always open)
@@ -180,7 +188,8 @@ exports[`the usage and every page read as recorded: destroy 1`] = `
 
 Delete the machine for good: the VPS, the disk snapshot and the volume, and its inventory entry.
 It asks you to type the name. On Contabo it cancels the contract, which Contabo bills to the end
-of the paid period. Run node-ctl backup first if /data matters.
+of the paid period. On a libvirt host the VM, its disk and its seed are deleted. Run node-ctl backup
+first if /data matters.
 
 Options:
   --yes      do not ask
@@ -258,7 +267,7 @@ exports[`the usage and every page read as recorded: list 1`] = `
 Every machine of the inventory: account, state (ready once the tailnet sees it, starting until then,
 stopping while a stop runs,
 stopped, archived), how long a running one has been up (since its last start), when autostop
-stops it, public IPv4, MagicDNS name, open ports and Funnel URLs.
+stops it, public IPv4 (a libvirt VM's address in its host's NAT), MagicDNS name, open ports and Funnel URLs.
 
 Options:
   --json     a JSON array, with the IPv6, started and stops_at (epoch seconds) too; safe to parse: node-ctl list --json 2>/dev/null
@@ -281,7 +290,7 @@ exports[`the usage and every page read as recorded: ports 1`] = `
 "usage: node-ctl ports <name> [port ...]
 
 Without ports: the public TCP ports of the machine's firewall. With ports: replace them all
-(22 is always kept open).
+(22 is always kept open). A libvirt VM sits behind its host's NAT: no public port, publish with expose.
 
 Examples:
   node-ctl ports dev1
@@ -293,7 +302,9 @@ Examples:
 exports[`the usage and every page read as recorded: resize 1`] = `
 "usage: node-ctl resize <name> [type] [--grow-disk|--keep-disk]
 
-Move a machine to another server type (Hetzner only); it reboots, its tailnet address stays.
+Move a machine to another server type (Hetzner, libvirt); it reboots, its tailnet address stays.
+On a libvirt host the type is another preset of that host: the VM is shut down, gets its vCPUs and
+memory, its disk grows (never shrinks) and it boots again; the host must have the RAM and space.
 Without a type it opens the types sold in its location, cheapest first: up/down (or k/j) and
 page up/down move, enter picks, q cancels; types marked no are skipped. A stopped machine gets
 the new type at its next start. If Hetzner refuses the type, the old one is put back and booted.
@@ -314,7 +325,7 @@ exports[`the usage and every page read as recorded: restart 1`] = `
 Reboot a running machine through its provider and wait until it answers from the new boot; it works
 when ssh no longer does. The same VPS: disk, tailnet address, public addresses and the uptime list
 shows stay. Hetzner: an ACPI reboot, so a machine too hung to honour it needs node-ctl stop, then
-start. Contabo: the instance is restarted.
+start. Contabo: the instance is restarted. libvirt: virsh reboot, and a reset when the guest ignores it.
 
 Example:
   node-ctl restart dev1
@@ -356,7 +367,8 @@ Bring stopped machines back as they were and wait until they answer; --all start
 with one Terraform apply for all of them. Without a name a terminal asks: every stopped machine is
 the first line, then each of them; off a terminal it is a usage error. Hetzner: a new VPS from the disk
 snapshot (kept as the last good copy), the volume attached again; its public addresses change.
-Contabo: the instance is powered on. An archived machine needs node-ctl restore.
+Contabo, libvirt: the instance (the VM) is powered on; a host refuses a VM its free RAM does not hold.
+An archived machine needs node-ctl restore.
 
 Options:
   --all          every stopped machine
@@ -389,6 +401,7 @@ running machine is the first line, then each of them; off a terminal it is a usa
 Hetzner: the machine leaves the tailnet, its root disk (/data included) is written to a snapshot,
 the VPS is deleted and the previous snapshot with it; a volume stays. Takes a few minutes.
 Contabo: the instance is powered off and keeps its contract, disk and tailnet node.
+libvirt: the VM is shut down (powered off hard after 2 minutes) and keeps its disk and tailnet node.
 A machine that fails to stop stays running in the inventory and nothing is lost: run stop again.
 A stop cut short after its snapshot (the network gone while Terraform deletes the VPS) is finished the same way.
 
@@ -429,7 +442,8 @@ exports[`the usage and every page read as recorded: volume 1`] = `
 "usage: node-ctl volume <name> <size>
 
 Add a Hetzner Volume of <size> GB at /mnt/volume to a machine that has none. A running machine
-mounts it at once, a stopped one at its next start. Hetzner only: Contabo has no block storage.
+mounts it at once, a stopped one at its next start. Hetzner only: Contabo has no block storage, and
+on a libvirt host a bigger disk is a bigger preset (resize).
 
 Example:
   node-ctl volume dev1 50

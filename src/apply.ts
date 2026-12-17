@@ -8,6 +8,7 @@ import { accounts, account, type Config } from './config.ts';
 import * as contabo from './contabo.ts';
 import { UserError } from './errors.ts';
 import { editMachine, ensureAccounts, machineNames, readMachine } from './inventory.ts';
+import { hostInfo, onHost, presetOf } from './libvirt.ts';
 import { ActionFailure, type Progress } from './progress/progress.ts';
 import { addr } from './ssh.ts';
 import { tfAccount, tfInit } from './terraform.ts';
@@ -58,14 +59,57 @@ async function contaboInstancesFirst(config: Config, at: Where, progress: Progre
   }
 }
 
+// Terraform has minted the keys and rendered the cloud-configs; a running machine whose VM the host does not
+// have yet (a create, a restore, a start of a VM lost by hand) gets one from it. Nothing is ever deleted
+// here: destroy and archive do that, and a VM the inventory does not name stays the host's own (ADR-0026).
+async function libvirtMachines(config: Config, at: Where, progress: Progress, env: Env, tag: string): Promise<void> {
+  const wanted = machineNames(at.servers).filter((name) => {
+    const m = readMachine(at.servers, name);
+    return m.account === tag && m.state === 'running';
+  });
+  if (!wanted.length) return;
+  let missing: string[] = [];
+  await step(progress, `Read ${tag}`, 'host', async () => {
+    try {
+      const { domains } = await hostInfo({ config, env }, tag);
+      missing = wanted.filter((name) => !domains[name]);
+      return { status: 0 };
+    } catch (e) {
+      progress.log(e instanceof Error ? e.message : String(e), 'stderr');
+      return { status: 1 };
+    }
+  });
+  if (!missing.length) return;
+  // the cloud-config holds a tailnet key: captured, never a log line
+  const tf = { config, home: at.home, servers: at.servers, progress, env, capture: true };
+  const out = await tfAccount(tf, tag, ['output', '-json', 'user_data']);
+  let data: Record<string, string> = {};
+  try {
+    data = JSON.parse(out.stdout) as Record<string, string>;
+  } catch {}
+  for (const name of missing) {
+    await step(progress, `Create the ${name} VM`, 'vm', async () => {
+      const p = presetOf(config, tag, readMachine(at.servers, name).type);
+      if (!data[name]) {
+        progress.log(`terraform output has no cloud-config for ${name}`, 'stderr');
+        return { status: 1 };
+      }
+      return onHost({ config, env, progress }, tag, 'create', [name, p.vcpus, p.ram_gb, p.disk_gb], `${data[name]}\n`);
+    });
+  }
+}
+
 // do_apply: what the Apply Terraform step runs; resize runs it alone, to undo its edit when it fails.
 export async function doApply(config: Config, at: Where, progress: Progress, env: Env): Promise<void> {
   const tf = { config, home: at.home, servers: at.servers, progress, env };
   await step(progress, 'terraform init', 'init', () => tfInit(tf, 'hetzner'));
   if (Object.keys(config.contabo).length) await step(progress, 'terraform init (contabo)', 'init', () => tfInit(tf, 'contabo'));
+  if (Object.keys(config.libvirt).length) await step(progress, 'terraform init (libvirt)', 'init', () => tfInit(tf, 'libvirt'));
   for (const tag of accounts(config)) {
-    if (account(config, tag)?.provider === 'contabo') await contaboInstancesFirst(config, at, progress, env, tag);
+    const provider = account(config, tag)?.provider;
+    if (provider === 'contabo') await contaboInstancesFirst(config, at, progress, env, tag);
     await step(progress, `terraform apply (${tag})`, 'apply', () => tfAccount(tf, tag, ['apply', '-input=false', '-no-color', '-auto-approve']));
+    if (provider === 'libvirt') await libvirtMachines(config, at, progress, env, tag);
   }
 }
 

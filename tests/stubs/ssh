@@ -2,6 +2,27 @@
 # Test stub: records the ssh command line and, for piped scripts, the script itself.
 # STUB_SSH_RC / STUB_SSH_ERR fake a machine that never answers, STUB_SSH_OUT what it prints.
 echo "ssh: $*" >> "$STUB_LOG"
+# A libvirt host (scripts/libvirt.sh piped as bash -s -- <pool> <base> <op> <name> ...): its VMs are files
+# "<state> <ram KiB>" in $STUB_HV, the stdin past the script is logged as "host stdin: ...", STUB_HV_FAIL=<op>
+# fails that op, STUB_HV_RAM_GB / STUB_HV_FREE_PERCENT shape what info answers.
+case "$*" in *" node-ctl@"*"bash -s -- "*) # a machine is node-ctl-user@, a host its own node-ctl@
+  hv=${STUB_HV:-${STUB_LOG%/*}/hv}; mkdir -p "$hv"
+  all=$*
+  # shellcheck disable=SC2086 # the words after --, split on purpose
+  set -- ${all##*bash -s -- }; op=$3 name=${4:-}
+  sed -n '/^esac; exit/,$p' | tail -n +2 | sed 's/^/host stdin: /' >> "$STUB_LOG"
+  [ "${STUB_HV_FAIL:-}" != "$op" ] || { echo "virsh: error: $op failed" >&2; exit 1; }
+  case $op in
+    info | check) echo "ram_kib $((${STUB_HV_RAM_GB:-64} * 1048576))"; echo "pool_gb 340.00 ${STUB_HV_FREE_PERCENT:-25.00}"
+      for f in "$hv"/*; do [ -f "$f" ] && echo "domain ${f##*/} $(cat "$f") 192.168.122.40"; done; exit 0 ;;
+    create) [ -f "$hv/$name" ] || echo "running $(($6 * 1048576))" > "$hv/$name" ;;
+    start) [ -f "$hv/$name" ] || { echo "no VM $name on this host" >&2; exit 3; }; echo "running $(cut -d" " -f2 "$hv/$name")" > "$hv/$name.new"; mv "$hv/$name.new" "$hv/$name" ;;
+    stop) echo "shut_off $(cut -d" " -f2 "$hv/$name")" > "$hv/$name.new"; mv "$hv/$name.new" "$hv/$name" ;;
+    resize) echo "shut_off $(($6 * 1048576))" > "$hv/$name" ;;
+    destroy) rm -f "$hv/$name" ;;
+  esac
+  exit 0 ;;
+esac
 # STUB_SSH_HOME runs a pushed tree's remote command for real, with that HOME (bsdtar here knows no --warning)
 # STUB_CATO_OUT / STUB_CATO_RC are what a Cato script on the machine answers (the login URL, or "connected") and exits with
 case "$*" in *"bash -s"*) script=$(cat); echo "$script" >> "$STUB_LOG"; case $script in *"still disconnected"*) echo "connected, pop name: stub" ;; # the wait after a sign-in: the browser did its part

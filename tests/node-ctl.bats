@@ -2827,3 +2827,178 @@ installed_copy() { # a copy of the binary under test, which update may replace
   grep -qx "tfenv: tailscale i/tskey-client-s servers $SERVERS_DIR" "$STUB_LOG" || false
   [ "$(grep -c '^tfenv:' "$STUB_LOG")" -eq "$(grep -c '^terraform: .*(workspace ' "$STUB_LOG")" ]
 }
+
+# --- a libvirt host (ADR-0026) --------------------------------------------------------------------------------------
+libvirt() { config '.libvirt.kvm1 = {"host": "100.64.0.9", "types": {"small": {"vcpus": 2, "ram_gb": 4, "disk_gb": 40}, "big": {"vcpus": 4, "ram_gb": 8, "disk_gb": 80}}}' "$@"; }
+hv_op() { grep "ssh: .* node-ctl@100.64.0.9 bash -s -- vg0/vms vg0/noble $1" "$STUB_LOG"; } # the calls of that op to the host
+hv_state() { cut -d' ' -f1 "$BATS_TEST_TMPDIR/hv/$1"; } # what the fake host holds for that VM
+
+@test "create on a libvirt host mints the key in its own root, then has the host make the VM from the cloud-config on stdin" {
+  libvirt
+  run "$RAE" create vm1 --account kvm1 --type small
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 -c '[.account, .type, .state, .open_ports, has("location"), has("image")]')" = '["kvm1","small","running",[],false,false]' ]
+  grep -q "terraform: -chdir=terraform/libvirt init" "$STUB_LOG"
+  grep -q "terraform: -chdir=terraform/libvirt apply .* (workspace kvm1, account kvm1, token )" "$STUB_LOG"
+  hv_op "create vm1 2 4 40" >/dev/null
+  grep -q "host stdin: TS_AUTHKEY=tskey-auth-vm1" "$STUB_LOG"
+  ! grep "^ssh: \|^terraform: " "$STUB_LOG" | grep -q tskey-auth || false # the tailnet key never on a command line
+  ! grep -q tskey-auth "$NODE_CTL_LOG" || false
+  [ "$(hv_state vm1)" = running ]
+  [ "$(line_of 'cloud-init status --wait')" -lt "$(line_of 'noble eject vm1')" ] # the seed goes once the machine has booted
+  [[ $output == *"ready: node-ctl ssh vm1"* ]] || false
+}
+
+@test "create on a libvirt host refuses what the host cannot give, before anything is written" {
+  libvirt
+  run "$RAE" create vm1 --account kvm1 --type huge
+  [ "$status" -eq 1 ]
+  [[ $output == *"no preset 'huge' in libvirt.kvm1.types"*"presets: small big"* ]] || false
+  run "$RAE" create vm1 --account kvm1
+  [ "$status" -eq 1 ]
+  [[ $output == *"pass --type <preset>"* ]] || false
+  run "$RAE" create vm1 --account kvm1 --type small --size 20
+  [[ $output == *"no volumes on a libvirt host"* ]] || false
+  run "$RAE" create vm1 --account kvm1 --type small --ports 80
+  [[ $output == *"no public address"*"node-ctl expose"* ]] || false
+  STUB_HV_RAM_GB=11 run "$RAE" create vm1 --account kvm1 --type big # 11 - 4 reserved leaves 7
+  [ "$status" -eq 1 ]
+  [[ $output == *"kvm1 has 7 GB of RAM for machines (11 minus reserve_ram_gb 4) and its running VMs hold 0: vm1 needs 8"* ]] || false
+  STUB_HV_FREE_PERCENT=90 run "$RAE" create vm1 --account kvm1 --type small # 34 GB free
+  [[ $output == *"the thin pool vg0/vms of kvm1 has 34 GB free: vm1 needs 40"* ]] || false
+  [ ! -e "$SERVERS_DIR/vm1.json" ]
+  ! hv_op create || false
+}
+
+@test "a libvirt host with one preset needs no --type" {
+  config '.libvirt.kvm1 = {"types": {"only": {"vcpus": 1, "ram_gb": 2, "disk_gb": 20}}}'
+  run "$RAE" create vm1 --account kvm1
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 .type)" = only ]
+  grep -q "ssh: .* node-ctl@kvm1 bash -s -- vg0/vms vg0/noble create vm1 1 2 20" "$STUB_LOG" # the tag is the ssh destination by default
+}
+
+@test "stop shuts a libvirt VM down and start boots it again: the disk and the tailnet node stay" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small; : > "$STUB_LOG"; : > "$STUB_EVENTS"
+  run "$RAE" stop vm1
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 .state)" = stopped ]
+  [ "$(hv_state vm1)" = shut_off ]
+  ! grep -q "tailscale logout" "$STUB_LOG" || false
+  ! hv_op destroy || false
+  [ "$(ev 'select(.event_type == "planned") | .action_name' | paste -s -d ' ' -)" = "Power off Write inventory Apply Terraform" ]
+  : > "$STUB_LOG"
+  run "$RAE" start vm1
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 .state)" = running ]
+  [ "$(hv_state vm1)" = running ]
+  ! grep -q "tailnet/-/devices" "$STUB_LOG" || false
+  ! hv_op create || false # it exists: the apply makes nothing
+}
+
+@test "start on a libvirt host refuses a machine the RAM left would not hold" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type big
+  "$RAE" create vm2 --account kvm1 --type big
+  "$RAE" stop vm2; : > "$STUB_LOG"
+  STUB_HV_RAM_GB=20 run "$RAE" start vm2 # 16 for machines, vm1 holds 8
+  [ "$status" -eq 0 ]
+  "$RAE" stop vm2
+  STUB_HV_RAM_GB=19 run "$RAE" start vm2
+  [ "$status" -eq 1 ]
+  [[ $output == *"vm2 needs 8"* ]] || false
+  [ "$(inv vm2 .state)" = stopped ]
+}
+
+@test "restart, destroy and archive on a libvirt host go through the host" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small; : > "$STUB_LOG"
+  run "$RAE" restart vm1
+  [ "$status" -eq 0 ]
+  hv_op "restart vm1" >/dev/null
+  [ "$(line_of 'restart vm1')" -lt "$(line_of '/proc/uptime')" ]
+  : > "$STUB_LOG"
+  run "$RAE" archive vm1
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 .state)" = archived ]
+  [ "$(line_of 'restic backup')" -lt "$(line_of 'noble destroy vm1')" ] # restic holds it before the disk goes
+  [ ! -e "$BATS_TEST_TMPDIR/hv/vm1" ]
+  : > "$STUB_LOG"
+  run "$RAE" restore vm1
+  [ "$status" -eq 0 ]
+  hv_op "create vm1 2 4 40" >/dev/null # built again from the base image, then restic
+  [ "$(line_of 'create vm1')" -lt "$(line_of 'restic restore')" ]
+  : > "$STUB_LOG"
+  run "$RAE" destroy vm1 --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$SERVERS_DIR/vm1.json" ]
+  [ ! -e "$BATS_TEST_TMPDIR/hv/vm1" ]
+  [ "$(line_of 'noble destroy vm1')" -lt "$(line_of 'tailnet/-/devices')" ]
+}
+
+@test "resize of a running libvirt machine stops it, resizes it on the host and boots it again" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small; : > "$STUB_LOG"
+  run "$RAE" resize vm1 big
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 .type)" = big ]
+  [ "$(line_of 'noble stop vm1')" -lt "$(line_of 'noble resize vm1 4 8 80')" ]
+  [ "$(line_of 'noble resize vm1')" -lt "$(line_of 'noble start vm1')" ]
+  [ "$(hv_state vm1)" = running ]
+  grep -q "sudo growpart" "$STUB_LOG" # the bigger disk reaches the root filesystem, as root
+  [[ $output == *"vm1: small -> big"* ]] || false
+  STUB_HV_RAM_GB=11 run "$RAE" resize vm1 small # vm1's own 8 does not count against it
+  [ "$status" -eq 0 ]
+  run "$RAE" resize vm1 nope
+  [ "$status" -eq 1 ]
+  [[ $output == *"no preset 'nope'"* ]] || false
+}
+
+@test "a libvirt machine publishes through Funnel only: ports and volume refuse with the reason" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  run "$RAE" ports vm1 80
+  [ "$status" -eq 1 ]
+  [[ $output == *"no public address"*"node-ctl expose vm1"* ]] || false
+  run "$RAE" volume vm1 40
+  [ "$status" -eq 1 ]
+  [[ $output == *"no volumes on a libvirt host"* ]] || false
+  run "$RAE" expose vm1 8080
+  [ "$status" -eq 0 ]
+}
+
+@test "list shows a libvirt machine's NAT address from its host; apply recreates a missing VM and deletes none" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  echo "running 1048576" > "$BATS_TEST_TMPDIR/hv/byhand" # a VM someone made by hand: invisible to node-ctl
+  : > "$STUB_LOG"
+  run "$RAE" list --json
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[] | [.name, .account, .ipv4, .ipv6]' <<< "$output")" = '["vm1","kvm1","192.168.122.40",null]' ]
+  ! grep -q "terraform: -chdir=terraform/libvirt output" "$STUB_LOG" || false
+  rm "$BATS_TEST_TMPDIR/hv/vm1"
+  run "$RAE" apply
+  [ "$status" -eq 0 ]
+  [ "$(hv_state vm1)" = running ]
+  [ -e "$BATS_TEST_TMPDIR/hv/byhand" ]
+  ! hv_op destroy || false
+}
+
+@test "accounts shows what a libvirt host has free, and check reaches it" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  run "$RAE" accounts
+  [ "$status" -eq 0 ]
+  [ "$(sed -n '1p;4p' <<< "$output")" = "CLOUD    ACCOUNT  MACHINES  FREE
+libvirt  kvm1     1         RAM 56/60G, pool 255/340G" ]
+  run "$RAE" accounts --json
+  [ "$(jq -c '.[1]' <<< "$output")" = '{"provider":"libvirt","tag":"kvm1","machines":1,"ram_free_gb":56,"pool_free_gb":255}' ]
+  run "$RAE" check
+  [ "$status" -eq 0 ]
+  hv_op check >/dev/null
+  [ -n "$(ev 'select(.event_type == "completed" and .action_name == "libvirt host (kvm1)")')" ]
+  STUB_HV_FAIL=check run "$RAE" check
+  [ "$status" -eq 1 ]
+  said "check failed"
+}

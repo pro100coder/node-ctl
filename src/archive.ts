@@ -11,7 +11,7 @@ import { exists } from './inventory.ts';
 import { ActionFailure } from './progress/progress.ts';
 import { waitReady } from './ready.ts';
 import { remote } from './ssh.ts';
-import { deleteSnapshot, leaveTailnet, power, writeInventory } from './stop.ts';
+import { deleteSnapshot, deleteVm, leaveTailnet, power, roomToStart, writeInventory } from './stop.ts';
 import { confirm } from './ui.ts';
 
 // Archives are optional: an empty value disables them, and every command that needs one says which.
@@ -91,8 +91,9 @@ export const archive = async (ctx: Ctx): Promise<number | void> => {
   const m = await runningMachine(ctx, run, 'archive');
   if (!m) return 1;
   const { name } = m;
-  const snap = m.account.provider !== 'contabo'; // no disk snapshot there; the apply cancels the contract
-  run.progress.plan(`Snapshot /data of ${name}`, 'Leave the tailnet', ...(snap ? ['Delete the root disk snapshot'] : []), 'Write inventory', 'Apply Terraform');
+  const snap = m.account.provider === 'hetzner'; // no disk snapshot elsewhere; on Contabo the apply cancels the contract
+  const vm = m.account.provider === 'libvirt'; // which no apply deletes (ADR-0026)
+  run.progress.plan(`Snapshot /data of ${name}`, 'Leave the tailnet', ...(snap ? ['Delete the root disk snapshot'] : []), 'Write inventory', ...(vm ? ['Delete the VM'] : []), 'Apply Terraform');
   const status = await snapshotData(run, name);
   if (status) return status; // restic holds nothing yet: the machine stays as it is
   await leaveTailnet(run, name);
@@ -102,6 +103,8 @@ export const archive = async (ctx: Ctx): Promise<number | void> => {
     if (snap) delete e.image; // the snapshot is gone: the next create boots the base image (on Contabo it is the standard image)
   });
   if (!wrote) return 1;
+  // archived already: restic holds it, so a VM left behind is only space, not a machine to keep in the inventory
+  if (vm && !(await deleteVm(run, name))) run.progress.warn(`could not delete the VM of ${name} on ${m.account.tag}; ssh there: virsh destroy ${name}; virsh undefine ${name}; sudo lvremove <vg>/${name}`);
   await apply(run.config, run.p, run.progress, run.env);
 };
 
@@ -120,19 +123,20 @@ export const restore = async (ctx: Ctx): Promise<number | void> => {
   const { machine, account } = exists(config, p.servers, name);
   requireRestic(config);
   const start = machine.state !== 'running';
+  if (start) await roomToStart(run, [name], machine.state === 'archived');
   if (!start) await confirm({ ...ctx.ui, yes }, `This overlays snapshot ${snapshot} onto /data of the running machine ${name}.`, name);
   const selector = snapshot === 'latest' ? `latest --tag ${name}` : snapshot;
-  // A stopped Contabo instance is powered off, and no apply would ever start it again (ADR-0018).
-  const powerOn = start && account.provider === 'contabo';
-  // Any other start is a new VPS joining the tailnet, and a stale node holding the name would make it <name>-1.
-  const fresh = start && (account.provider !== 'contabo' || machine.state === 'archived');
+  // A stopped Contabo instance or libvirt VM is powered off, and no apply would ever start it again (ADR-0018).
+  const powerOn = start && account.provider !== 'hetzner' && !(account.provider === 'libvirt' && machine.state === 'archived'); // archive deleted that VM
+  // Any other start is a new machine joining the tailnet, and a stale node holding the name would make it <name>-1.
+  const fresh = start && (account.provider === 'hetzner' || machine.state === 'archived');
   progress.plan(...(powerOn ? ['Power on'] : []), ...(fresh ? ['Free the tailnet name'] : []), ...(start ? ['Write inventory', 'Apply Terraform'] : []), `Wait for ${name}`, `Restore /data of ${name}`);
   if (powerOn && !(await power(run, name, true))) progress.warn(`could not power ${name} on; the apply below creates it if it does not exist yet`);
   if (fresh && !(await freeTailnetName(run, name))) throw new UserError(`could not confirm ${name} is free on the tailnet; fix Tailscale API access, then retry`);
   if (start) {
     const wrote = await writeInventory(run, name, (m) => {
       // archive deleted its disk snapshot; an archive written before it forgot that still names the snapshot
-      if (machine.state === 'archived' && account.provider !== 'contabo') delete m.image;
+      if (machine.state === 'archived' && account.provider === 'hetzner') delete m.image;
       m.state = 'running';
       m.started = Math.floor(Date.now() / 1000);
     });

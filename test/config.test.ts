@@ -94,3 +94,45 @@ test('a scalar that YAML reads as a number is the string the file holds, as jq -
   const c = loadConfig(file('hetzner:\n  main: 12345\n'), env);
   expect(credentials(c, 'main')).toEqual({ HCLOUD_TOKEN: '12345' });
 });
+
+const HOSTS = `
+hetzner: {main: t1}
+libvirt:
+  kvm1:
+    host: 100.64.0.1
+    reserve_ram_gb: 8
+    types:
+      small: {vcpus: 2, ram_gb: 4, disk_gb: 40}
+  hv2:
+    types: {big: {vcpus: 8, ram_gb: 16, disk_gb: 200}}
+`;
+
+test('a libvirt host is an account: its tag says the provider, it has no credentials, and the defaults fill what it leaves out', () => {
+  const c = loadConfig(file(HOSTS), env);
+  expect(accounts(c)).toEqual(['main', 'kvm1', 'hv2']);
+  expect(account(c, 'kvm1')).toEqual({ tag: 'kvm1', provider: 'libvirt' });
+  expect(credentials(c, 'kvm1')).toEqual({});
+  expect(c.libvirt.kvm1).toEqual({
+    host: '100.64.0.1',
+    user: 'node-ctl',
+    pool: 'vg0/vms',
+    base: 'vg0/noble',
+    reserve_ram_gb: 8,
+    types: { small: { vcpus: 2, ram_gb: 4, disk_gb: 40 } },
+  });
+  expect(c.libvirt.hv2).toMatchObject({ host: 'hv2', reserve_ram_gb: 4 }); // ssh resolves the tag through ~/.ssh/config
+});
+
+test('a libvirt tag that is also a cloud account is refused like any tag under two providers', () => {
+  const c = loadConfig(file('hetzner: {kvm1: t}\nlibvirt: {kvm1: {types: {s: {vcpus: 1, ram_gb: 1, disk_gb: 10}}}}\n'), env);
+  expect(() => account(c, 'kvm1')).toThrow('a tag must name one');
+});
+
+test('a libvirt host whose preset or LV names are not plain values is refused at load, before they reach a shell on the host', () => {
+  const sized = file('libvirt: {kvm1: {types: {s: {vcpus: 2, ram_gb: four, disk_gb: 40}}}}\n');
+  expect(() => loadConfig(sized, env)).toThrow(`${sized}: libvirt.kvm1.types.s.ram_gb must be a whole number above 0`);
+  const pool = file("libvirt: {kvm1: {pool: 'vg0/vms; rm -rf /'}}\n");
+  expect(() => loadConfig(pool, env)).toThrow(`${pool}: libvirt.kvm1.pool must be <vg>/<lv>`);
+  const user = file("libvirt: {kvm1: {user: '-oProxyCommand=x'}}\n");
+  expect(() => loadConfig(user, env)).toThrow(`${user}: libvirt.kvm1.user must be a user name`);
+});

@@ -7,7 +7,11 @@ import { call, need, setup, target, type Ctx, type Run } from './command.ts';
 import { UserError } from './errors.ts';
 import { diskOf, moveRows, serverAction, serverTypes, type TypeRow } from './hetzner.ts';
 import { editMachine, exists, readMachine } from './inventory.ts';
-import { menu, yesNo, type Ui } from './ui.ts';
+import { capacity, growth, hostInfo, onHost, presetOf, presetRows, type HostInfo } from './libvirt.ts';
+import { ActionFailure } from './progress/progress.ts';
+import { waitReady } from './ready.ts';
+import { power } from './stop.ts';
+import { menu, menuList, yesNo, type Ui } from './ui.ts';
 
 const s = (v: unknown) => String(v);
 
@@ -84,6 +88,54 @@ or one Hetzner will not move a server into right now, is marked no and the selec
   throw new UserError(`${name} cannot ${how} '${type}' in ${location}; node-ctl ${verb} ${name}${opt} lists the types that work`);
 }
 
+// On a libvirt host a resize is another preset: the VM shut down, its vCPUs and memory set, its disk grown (never
+// shrunk), booted again; the root filesystem follows at that boot (waitReady). A stopped machine gets it at its
+// next start. Refused before the first action when the host has not the room (ADR-0026).
+async function resizeOnHost(ctx: Ctx, run: Run, name: string, tag: string, given: string): Promise<number | void> {
+  const { p, config, progress } = run;
+  const m = readMachine(p.servers, name);
+  const current = m.type ?? '';
+  let type = given;
+  if (!type && ctx.ui.input.terminal) {
+    const rows = presetRows(config.libvirt[tag]!.types).map((r) => (r.split(' ')[0] === current ? `${r} (current)` : r));
+    type = (await menu(ctx.ui, 'preset', menuList(rows.join('\n')), current)) ?? '';
+  }
+  need('resize', type, `${name} <preset>`);
+  const preset = presetOf(config, tag, type);
+  if (type === current) return void ctx.io.stdout.write(`${name} is already ${current}\n`);
+  let info: HostInfo;
+  try {
+    info = await hostInfo(run, tag);
+  } catch (e) {
+    throw new UserError(`could not read ${tag}: ${e instanceof Error ? e.message : String(e)}; node-ctl check`);
+  }
+  const before = config.libvirt[tag]!.types[current];
+  const up = m.state === 'running';
+  const refused = capacity(info, tag, config.libvirt[tag]!, name, up ? preset : { ...preset, ram_gb: 0 }, growth(preset, before));
+  if (refused) throw new UserError(refused);
+  if (!up) progress.info(`${name} is not running: it boots as ${type} at the next start`);
+  progress.plan('Write inventory', ...(up ? ['Power off'] : []), 'Resize', ...(up ? ['Power on', `Wait for ${name}`] : []));
+  const write = (t: string) => progress.withAction('Write inventory', 'inventory', () => void editMachine(p.servers, name, (e) => (e.type = t)));
+  await write(type);
+  const disk = Math.max(preset.disk_gb, before?.disk_gb ?? 0); // the disk never shrinks
+  const resized =
+    (!up || (await power(run, name, false))) &&
+    (await progress.withAction('Resize', 'resize', async () => {
+      const r = await onHost(run, tag, 'resize', [name, preset.vcpus, preset.ram_gb, disk]);
+      if (r.status !== 0) throw new ActionFailure('', r.status);
+    }));
+  if (!resized) {
+    await write(current);
+    if (up && !(await power(run, name, true))) progress.warn(`could not power ${name} on again: node-ctl start ${name}`);
+    throw new UserError(`${name} stayed ${current}: ${tag} refused the resize (see above)`);
+  }
+  if (up) {
+    if (!(await power(run, name, true))) throw new UserError(`${name} is ${type} now but did not power on; retry: node-ctl start ${name}`);
+    if (!(await waitReady(run, name))) return 1;
+  }
+  ctx.io.stdout.write(`${name}: ${current} -> ${type}${disk > (before?.disk_gb ?? disk) ? `, disk ${disk}G` : ''}\n`);
+}
+
 // Hetzner resizes a powered-off server, which Terraform does: the machine reboots, the tailnet address survives.
 export const resize = async (ctx: Ctx): Promise<number | void> => {
   const run = setup(ctx);
@@ -98,6 +150,7 @@ export const resize = async (ctx: Ctx): Promise<number | void> => {
     else given = a;
   }
   const { account } = exists(config, p.servers, name!);
+  if (account.provider === 'libvirt') return resizeOnHost(ctx, run, name!, account.tag, given);
   if (account.provider === 'contabo') throw new UserError('resize is Hetzner-only: a Contabo upgrade changes the contract, not the machine (ADR-0018)');
   const { current, disk, rows, type } = await chooseType(run, ctx.ui, name!, 'resize', given);
   if (type === current) {

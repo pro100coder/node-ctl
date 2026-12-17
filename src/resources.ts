@@ -1,4 +1,4 @@
-// What the binary carries for the processes it runs (ADR-0022): both Terraform roots with their module and
+// What the binary carries for the processes it runs (ADR-0022): the three Terraform roots with their module and
 // lock files, the scripts that run on a machine, and the node-ctl-migrate skill. Terraform reads real
 // directories, so they are unpacked into NODE_CTL_HOME, in the checkout's layout.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
@@ -13,6 +13,11 @@ import contaboMain from '../terraform/contabo/main.tf' with { type: 'text' };
 import contaboOutputs from '../terraform/contabo/outputs.tf' with { type: 'text' };
 import contaboVariables from '../terraform/contabo/variables.tf' with { type: 'text' };
 import contaboVersions from '../terraform/contabo/versions.tf' with { type: 'text' };
+import libvirtLock from '../terraform/libvirt/.terraform.lock.hcl' with { type: 'text' };
+import libvirtMain from '../terraform/libvirt/main.tf' with { type: 'text' };
+import libvirtOutputs from '../terraform/libvirt/outputs.tf' with { type: 'text' };
+import libvirtVariables from '../terraform/libvirt/variables.tf' with { type: 'text' };
+import libvirtVersions from '../terraform/libvirt/versions.tf' with { type: 'text' };
 import cloudInit from '../terraform/modules/cloud-init/main.tf' with { type: 'text' };
 import provision from '../scripts/provision.sh' with { type: 'text' };
 import mountVolume from '../scripts/mount-volume.sh' with { type: 'text' };
@@ -30,6 +35,11 @@ export const RESOURCES: Record<string, string> = {
   'terraform/contabo/outputs.tf': contaboOutputs,
   'terraform/contabo/variables.tf': contaboVariables,
   'terraform/contabo/versions.tf': contaboVersions,
+  'terraform/libvirt/.terraform.lock.hcl': libvirtLock,
+  'terraform/libvirt/main.tf': libvirtMain,
+  'terraform/libvirt/outputs.tf': libvirtOutputs,
+  'terraform/libvirt/variables.tf': libvirtVariables,
+  'terraform/libvirt/versions.tf': libvirtVersions,
   'terraform/modules/cloud-init/main.tf': cloudInit,
   'scripts/provision.sh': provision,
   'scripts/mount-volume.sh': mountVolume,
