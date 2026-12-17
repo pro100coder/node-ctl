@@ -31,8 +31,9 @@ grow() { # grow <lv> <GB>: lvextend only upward
 op_info() { # what create, start, resize, list, accounts and check read: RAM, pool, every domain
   echo "ram_kib $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
   echo "pool_gb $(sudo -n lvs --noheadings --nosuffix --units g -o lv_size,data_percent "$pool")"
-  local d ip
-  for d in $(virsh list --all --name); do
+  local d ip domains
+  domains=$(virsh list --all --name) # not in the for: a failed virsh there would read as no domains
+  for d in $domains; do
     ip=$(virsh domifaddr "$d" 2>/dev/null | awk '$3 == "ipv4" && ip == "" { ip = $4 } END { sub(/\/.*/, "", ip); print ip }') || ip='' # no early exit: under pipefail it fails virsh
     echo "domain $d $(state "$d") $(virsh dominfo "$d" | awk '/^Max memory:/ { print $3 }') ${ip:--}"
   done
@@ -181,19 +182,20 @@ pool=$1 base=$2 op=$3
 shift 3
 vg=${pool%%/*}
 case $op in
+  info | check) ;;
+  *) [[ ${1:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "not a machine name: ${1:-}" >&2; exit 2; } ;;
+esac
+# state() takes a failed domstate for an absent domain: that holds only while libvirt answers
+virsh uri >/dev/null || { echo "libvirt does not answer on this host" >&2; exit 1; }
+case $op in
   info) op_info ;;
   check) op_check ;;
-  *)
-    [[ ${1:-} =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "not a machine name: ${1:-}" >&2; exit 2; }
-    case $op in
-      create) op_create "$@" ;;
-      start) op_start "$1" ;;
-      stop) op_stop "$1" ;;
-      restart) op_restart "$1" ;;
-      resize) op_resize "$@" ;;
-      destroy) op_destroy "$1" ;;
-      eject) op_eject "$1" ;;
-      *) echo "unknown op: $op" >&2; exit 2 ;;
-    esac
-    ;;
+  create) op_create "$@" ;;
+  start) op_start "$1" ;;
+  stop) op_stop "$1" ;;
+  restart) op_restart "$1" ;;
+  resize) op_resize "$@" ;;
+  destroy) op_destroy "$1" ;;
+  eject) op_eject "$1" ;;
+  *) echo "unknown op: $op" >&2; exit 2 ;;
 esac; exit # on the same line: the next one is already the op's stdin

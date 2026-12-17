@@ -60,8 +60,9 @@ async function contaboInstancesFirst(config: Config, at: Where, progress: Progre
 }
 
 // Terraform has minted the keys and rendered the cloud-configs; a running machine whose VM the host does not
-// have yet (a create, a restore, a start of a VM lost by hand) gets one from it. Nothing is ever deleted
-// here: destroy and archive do that, and a VM the inventory does not name stays the host's own (ADR-0026).
+// have yet (a create, a restore, a start of a VM lost by hand) gets one from it. A key is single-use, so a VM
+// made again gets its key replaced first. Nothing is ever deleted here: destroy and archive do that, and a VM
+// the inventory does not name stays the host's own (ADR-0026).
 async function libvirtMachines(config: Config, at: Where, progress: Progress, env: Env, tag: string): Promise<void> {
   const wanted = machineNames(at.servers).filter((name) => {
     const m = readMachine(at.servers, name);
@@ -80,11 +81,24 @@ async function libvirtMachines(config: Config, at: Where, progress: Progress, en
     }
   });
   if (!missing.length) return;
+  const tf = { config, home: at.home, servers: at.servers, progress, env };
   // the cloud-config holds a tailnet key: captured, never a log line
-  const tf = { config, home: at.home, servers: at.servers, progress, env, capture: true };
-  const out = await tfAccount(tf, tag, ['output', '-json', 'user_data']);
-  if (out.status !== 0) throw new ActionFailure(`terraform output failed for ${tag}`, out.status);
-  const data = JSON.parse(out.stdout) as Record<string, string>;
+  const outputs = async () => {
+    const out = await tfAccount({ ...tf, capture: true }, tag, ['output', '-json']);
+    if (out.status !== 0) throw new ActionFailure(`terraform output failed for ${tag}`, out.status);
+    const o = JSON.parse(out.stdout) as { user_data: { value: Record<string, string> }; spent_keys: { value: string[] } };
+    return { data: o.user_data.value, spent: o.spent_keys.value };
+  };
+  const first = await outputs();
+  let data = first.data;
+  const again = missing.filter((name) => first.spent.includes(name));
+  if (again.length) {
+    const replace = again.map((name) => `-replace=tailscale_tailnet_key.dev["${name}"]`);
+    await step(progress, `terraform apply (${tag}, new keys)`, 'apply', () =>
+      tfAccount(tf, tag, ['apply', '-input=false', '-no-color', '-auto-approve', ...replace]),
+    );
+    ({ data } = await outputs());
+  }
   for (const name of missing) {
     await step(progress, `Create the ${name} VM`, 'vm', async () => {
       const p = presetOf(config, tag, readMachine(at.servers, name).type);

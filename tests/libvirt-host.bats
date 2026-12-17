@@ -16,6 +16,7 @@ setup() {
   cat >"$bin/virsh" <<'EOF'
 #!/usr/bin/env bash
 echo "virsh $*" >>"$HV_LOG"
+[ -z "${HV_DOWN:-}" ] || { echo "error: failed to connect to the hypervisor" >&2; exit 1; }
 d=$HV/dom/${2:-}
 case $1 in
   domstate) [ -f "$d" ] || exit 1; cat "$d"; echo ;;
@@ -95,7 +96,7 @@ host() { { cat "$BATS_TEST_DIRNAME/../scripts/libvirt.sh"; printf '%s' "${HV_INP
   HV_INPUT=$'#cloud-config\n' host create web 2 4 40
   run host destroy web
   [ "$status" -eq 0 ]
-  [ ! -e "$HV/dom/web" ] && [ ! -e "$HV/lv/web" ] && [ ! -e "$NODE_CTL_SEEDS/web.iso" ]
+  [ ! -e "$HV/dom/web" ] && [ ! -e "$HV/lv/web" ] && [ ! -e "$NODE_CTL_SEEDS/web.iso" ] || false
   run host destroy web
   [ "$status" -eq 0 ]
 }
@@ -167,4 +168,14 @@ host() { { cat "$BATS_TEST_DIRNAME/../scripts/libvirt.sh"; printf '%s' "${HV_INP
   HV_FAIL=lvextend run host resize web 4 8 80
   [ "$status" -ne 0 ]
   ! grep -q "virsh set" "$HV_LOG" || false
+}
+
+@test "a host whose libvirt does not answer fails every op, and never takes that for a host without VMs" {
+  HV_INPUT=$'#cloud-config\n' host create web 2 4 40
+  HV_DOWN=1 run host info
+  [ "$status" -eq 1 ]
+  [[ $output == *"libvirt does not answer"* ]] || false
+  HV_DOWN=1 run host destroy web
+  [ "$status" -eq 1 ]
+  [ -f "$HV/lv/web" ] # its disk stays: an unanswered virsh is not an absent VM
 }

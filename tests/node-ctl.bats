@@ -2844,6 +2844,7 @@ hv_state() { cut -d' ' -f1 "$BATS_TEST_TMPDIR/hv/$1"; } # what the fake host hol
   grep -q "host stdin: TS_AUTHKEY=tskey-auth-vm1" "$STUB_LOG"
   ! grep "^ssh: \|^terraform: " "$STUB_LOG" | grep -q tskey-auth || false # the tailnet key never on a command line
   ! grep -q tskey-auth "$NODE_CTL_LOG" || false
+  ! grep -q -- "-replace=" "$STUB_LOG" || false # a new machine's key is fresh: no second apply
   [ "$(hv_state vm1)" = running ]
   [ "$(line_of 'cloud-init status --wait')" -lt "$(line_of 'noble eject vm1')" ] # the seed goes once the machine has booted
   [[ $output == *"ready: node-ctl ssh vm1"* ]] || false
@@ -2953,6 +2954,12 @@ hv_state() { cut -d' ' -f1 "$BATS_TEST_TMPDIR/hv/$1"; } # what the fake host hol
   run "$RAE" resize vm1 nope
   [ "$status" -eq 1 ]
   [[ $output == *"no preset 'nope'"* ]] || false
+  : > "$STUB_LOG"
+  run "$RAE" resize vm1 big --keep-disk # a preset's disk comes with it: no keeping the smaller one
+  [ "$status" -eq 1 ]
+  [[ $output == *"--keep-disk"*"libvirt"* ]] || false
+  [ "$(inv vm1 .type)" = small ]
+  ! hv_op stop || false
 }
 
 @test "a libvirt machine publishes through Funnel only: ports and volume refuse with the reason" {
@@ -2978,8 +2985,10 @@ hv_state() { cut -d' ' -f1 "$BATS_TEST_TMPDIR/hv/$1"; } # what the fake host hol
   [ "$(jq -c '.[] | [.name, .account, .ipv4, .ipv6]' <<< "$output")" = '["vm1","kvm1","192.168.122.40",null]' ]
   ! grep -q "terraform: -chdir=terraform/libvirt output" "$STUB_LOG" || false
   rm "$BATS_TEST_TMPDIR/hv/vm1"
-  run "$RAE" apply
+  STUB_TF_SPENT='["vm1"]' run "$RAE" apply # vm1's key went into its first boot
   [ "$status" -eq 0 ]
+  grep -q 'terraform: -chdir=terraform/libvirt apply .*-replace=tailscale_tailnet_key.dev\["vm1"\]' "$STUB_LOG" # single-use: the VM made again gets a new one
+  [ "$(line_of 'replace=tailscale_tailnet_key')" -lt "$(line_of 'noble create vm1')" ]
   [ "$(hv_state vm1)" = running ]
   [ -e "$BATS_TEST_TMPDIR/hv/byhand" ]
   ! hv_op destroy || false

@@ -10,8 +10,8 @@ echo "terraform: $args${TF_WORKSPACE:+ (workspace $TF_WORKSPACE, account ${TF_VA
 # what the tailscale provider and main.tf read from the environment, on a line of its own so the line above stays matchable
 [ -z "${TF_WORKSPACE:-}" ] || echo "tfenv: tailscale ${TAILSCALE_OAUTH_CLIENT_ID:-}/${TAILSCALE_OAUTH_CLIENT_SECRET:-} servers ${TF_VAR_servers_dir:-}" >> "$STUB_LOG"
 case "$*" in
-  *"output -json user_data"*) # the cloud-configs of a libvirt root, each with its tailnet key
-    echo "${STUB_TF_USER_DATA:-{\"vm1\": \"#cloud-config\\nTS_AUTHKEY=tskey-auth-vm1\", \"vm2\": \"#cloud-config\\nTS_AUTHKEY=tskey-auth-vm2\"}}" ;;
+  *"output -json"*) # a libvirt root: the cloud-configs, each with its tailnet key; STUB_TF_SPENT the machines whose key is used
+    printf '%s\n' "{\"user_data\": {\"value\": {\"vm1\": \"#cloud-config\\nTS_AUTHKEY=tskey-auth-vm1\", \"vm2\": \"#cloud-config\\nTS_AUTHKEY=tskey-auth-vm2\"}}, \"spent_keys\": {\"value\": ${STUB_TF_SPENT:-[]}}}" ;;
   *"state list"*) [ -z "${STUB_TF_STATE:-}" ] || printf '%s\n' "$STUB_TF_STATE" ;; # the addresses the state holds
   *apply*)
     echo "hcloud_server.machine[\"dev1\"]: Creating..."

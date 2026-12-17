@@ -34,3 +34,10 @@ run "the_cloud_config_is_the_same_machine" {
     error_message = "cloud-init hands provision.sh its tailnet key, and never a volume"
   }
 }
+
+run "a_fresh_key_is_not_spent" {
+  assert {
+    condition     = length(output.spent_keys) == 0
+    error_message = "a key Tailscale still holds valid needs no replacing"
+  }
+}

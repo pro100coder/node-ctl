@@ -141,7 +141,10 @@ export const resize = async (ctx: Ctx): Promise<number | void> => {
     else given = a;
   }
   const { account } = exists(config, p.servers, name!);
-  if (account.provider === 'libvirt') return resizeOnHost(ctx, run, name!, account.tag, given);
+  if (account.provider === 'libvirt') {
+    if (grow === false) throw new UserError('--keep-disk is not for a libvirt host: a preset brings its disk, which grows and never shrinks');
+    return resizeOnHost(ctx, run, name!, account.tag, given);
+  }
   if (account.provider === 'contabo') throw new UserError('resize is Hetzner-only: a Contabo upgrade changes the contract, not the machine (ADR-0018)');
   const { current, disk, rows, type } = await chooseType(run, ctx.ui, name!, 'resize', given);
   if (type === current) {

@@ -270,7 +270,7 @@ the new type at its next start. If Hetzner refuses the type, the old one is put 
 
 Options:
   --grow-disk    take the bigger disk of the new type (it never shrinks again)
-  --keep-disk    keep the current disk (the default off a terminal; a terminal asks)
+  --keep-disk    keep the current disk (the default off a terminal; a terminal asks); Hetzner only
 
 Examples:
   node-ctl resize dev1

@@ -10,14 +10,14 @@ locals {
 }
 
 # The VMs themselves are not Terraform's: the libvirt provider can neither make a thin LV nor resize a disk
-# in place, so ./node-ctl apply defines a missing one over ssh with scripts/libvirt.sh, from the cloud-config
+# in place, so node-ctl apply defines a missing one over ssh with scripts/libvirt.sh, from the cloud-config
 # below (ADR-0026). This root only mints what a new VM boots with.
 resource "tailscale_tailnet_key" "dev" {
   for_each      = local.machines
   preauthorized = true
   reusable      = false
   ephemeral     = false
-  tags          = ["tag:dev"] # the tag tailscale-rm.sh deletes by and check.sh mints a key for
+  tags          = ["tag:dev"] # the tag destroy removes stale nodes by and check mints a key for
   expiry        = 86400
 }
 
