@@ -83,10 +83,8 @@ async function libvirtMachines(config: Config, at: Where, progress: Progress, en
   // the cloud-config holds a tailnet key: captured, never a log line
   const tf = { config, home: at.home, servers: at.servers, progress, env, capture: true };
   const out = await tfAccount(tf, tag, ['output', '-json', 'user_data']);
-  let data: Record<string, string> = {};
-  try {
-    data = JSON.parse(out.stdout) as Record<string, string>;
-  } catch {}
+  if (out.status !== 0) throw new ActionFailure(`terraform output failed for ${tag}`, out.status);
+  const data = JSON.parse(out.stdout) as Record<string, string>;
   for (const name of missing) {
     await step(progress, `Create the ${name} VM`, 'vm', async () => {
       const p = presetOf(config, tag, readMachine(at.servers, name).type);

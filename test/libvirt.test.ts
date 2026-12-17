@@ -7,7 +7,7 @@ const GiB = 1048576; // KiB
 // As scripts/libvirt.sh prints it: MemTotal, the thin pool's size and data%, then a line per domain.
 const INFO = `ram_kib ${64 * GiB}
 pool_gb   340.00 25.00
-domain lexaki running ${8 * GiB} 192.168.122.12
+domain vm1 running ${8 * GiB} 192.168.122.12
 domain smoke shut_off ${2 * GiB} -
 domain web paused ${4 * GiB} -
 `;
@@ -20,7 +20,7 @@ test("the host's answer reads as its RAM, the pool's free space and each domain'
     poolGb: 340,
     freeGb: 255,
     domains: {
-      lexaki: { state: 'running', ramGb: 8, ipv4: '192.168.122.12' },
+      vm1: { state: 'running', ramGb: 8, ipv4: '192.168.122.12' },
       smoke: { state: 'shut_off', ramGb: 2 },
       web: { state: 'paused', ramGb: 4 },
     },
@@ -28,7 +28,7 @@ test("the host's answer reads as its RAM, the pool's free space and each domain'
 });
 
 test('a machine fits while the RAM of the VMs that hold memory plus its own stays within the host minus the reserve', () => {
-  const info = parseInfo(INFO); // 64 - 4 reserved = 60; lexaki 8 and the paused web 4 hold 12, smoke is off
+  const info = parseInfo(INFO); // 64 - 4 reserved = 60; vm1 8 and the paused web 4 hold 12, smoke is off
   expect(capacity(info, 'kvm1', host, 'new', { vcpus: 2, ram_gb: 48, disk_gb: 10 }, 10)).toBeUndefined();
   expect(capacity(info, 'kvm1', host, 'new', { vcpus: 2, ram_gb: 49, disk_gb: 10 }, 10)).toBe(
     'kvm1 has 60 GB of RAM for machines (64 minus reserve_ram_gb 4) and its running VMs hold 12: new needs 49',
@@ -36,7 +36,7 @@ test('a machine fits while the RAM of the VMs that hold memory plus its own stay
 });
 
 test("a resize does not count the machine's own running memory against it", () => {
-  expect(capacity(parseInfo(INFO), 'kvm1', host, 'lexaki', { vcpus: 4, ram_gb: 56, disk_gb: 10 }, 0)).toBeUndefined();
+  expect(capacity(parseInfo(INFO), 'kvm1', host, 'vm1', { vcpus: 4, ram_gb: 56, disk_gb: 10 }, 0)).toBeUndefined();
 });
 
 test('a disk that would need more than the thin pool has free is refused; exactly what is free fits', () => {

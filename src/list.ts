@@ -5,7 +5,7 @@ import type { Handler } from './cli.ts';
 import { accounts, loadConfig, type Config } from './config.ts';
 import { UserError } from './errors.ts';
 import { machineNames, readMachine, toJson } from './inventory.ts';
-import { hostInfo, ram, type HostInfo } from './libvirt.ts';
+import { hostInfo, ram, round, type HostInfo } from './libvirt.ts';
 import { paths } from './paths.ts';
 import type { Progress } from './progress/progress.ts';
 import { spawn } from './proc.ts';
@@ -165,8 +165,8 @@ export async function listAccounts(args: string[], config: Config, servers: stri
   for (const tag of Object.keys(config.libvirt).sort()) {
     const info = await readHost(config, env, tag);
     const r = info && ram(info, config.libvirt[tag]!);
-    rows.push({ provider: 'libvirt', tag, machines: counts[tag] ?? 0, ram_free_gb: r ? Math.floor((r.room - r.held) * 10) / 10 : null, pool_free_gb: info?.freeGb ?? null });
-    free[tag] = info && r ? `RAM ${Math.floor((r.room - r.held) * 10) / 10}/${r.room}G, pool ${info.freeGb}/${info.poolGb}G` : 'unreachable';
+    rows.push({ provider: 'libvirt', tag, machines: counts[tag] ?? 0, ram_free_gb: r ? round(r.room - r.held) : null, pool_free_gb: info?.freeGb ?? null });
+    free[tag] = info && r ? `RAM ${round(r.room - r.held)}/${r.room}G, pool ${info.freeGb}/${info.poolGb}G` : 'unreachable';
   }
   const hosts = Object.keys(free).length > 0; // the column only when there is a host to fill it
   if (!rows.length) out.write(json ? '[]\n' : `no cloud account in ${config.file}: node-ctl accounts add\n`);

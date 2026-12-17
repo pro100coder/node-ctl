@@ -3,12 +3,11 @@
 // same list and refuse the same way, before the first action. The disk follows the type only on
 // request (keep_disk): a grown disk never shrinks, so every type with a smaller one is out from then on.
 import { doApply, updateSshConfig } from './apply.ts';
-import { call, need, setup, target, type Ctx, type Run } from './command.ts';
+import { call, need, setup, step, target, type Ctx, type Run } from './command.ts';
 import { UserError } from './errors.ts';
 import { diskOf, moveRows, serverAction, serverTypes, type TypeRow } from './hetzner.ts';
 import { editMachine, exists, readMachine } from './inventory.ts';
-import { capacity, growth, hostInfo, onHost, presetOf, presetRows, type HostInfo } from './libvirt.ts';
-import { ActionFailure } from './progress/progress.ts';
+import { capacity, growth, onHost, presetOf, presetRows, readHost } from './libvirt.ts';
 import { waitReady } from './ready.ts';
 import { power } from './stop.ts';
 import { menu, menuList, yesNo, type Ui } from './ui.ts';
@@ -103,12 +102,7 @@ async function resizeOnHost(ctx: Ctx, run: Run, name: string, tag: string, given
   need('resize', type, `${name} <preset>`);
   const preset = presetOf(config, tag, type);
   if (type === current) return void ctx.io.stdout.write(`${name} is already ${current}\n`);
-  let info: HostInfo;
-  try {
-    info = await hostInfo(run, tag);
-  } catch (e) {
-    throw new UserError(`could not read ${tag}: ${e instanceof Error ? e.message : String(e)}; node-ctl check`);
-  }
+  const info = await readHost(run, tag);
   const before = config.libvirt[tag]!.types[current];
   const up = m.state === 'running';
   const refused = capacity(info, tag, config.libvirt[tag]!, name, up ? preset : { ...preset, ram_gb: 0 }, growth(preset, before));
@@ -120,10 +114,7 @@ async function resizeOnHost(ctx: Ctx, run: Run, name: string, tag: string, given
   const disk = Math.max(preset.disk_gb, before?.disk_gb ?? 0); // the disk never shrinks
   const resized =
     (!up || (await power(run, name, false))) &&
-    (await progress.withAction('Resize', 'resize', async () => {
-      const r = await onHost(run, tag, 'resize', [name, preset.vcpus, preset.ram_gb, disk]);
-      if (r.status !== 0) throw new ActionFailure('', r.status);
-    }));
+    (await step(progress, 'Resize', 'resize', () => onHost(run, tag, 'resize', [name, preset.vcpus, preset.ram_gb, disk])));
   if (!resized) {
     await write(current);
     if (up && !(await power(run, name, true))) progress.warn(`could not power ${name} on again: node-ctl start ${name}`);

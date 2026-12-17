@@ -12,7 +12,7 @@ import { sleep } from './http.ts';
 import { updateKnownHosts } from './hostkeys.ts';
 import { account } from './config.ts';
 import { readMachine } from './inventory.ts';
-import { onHost } from './libvirt.ts';
+import { onHost, sshTo } from './libvirt.ts';
 import { actionRun, spawn } from './proc.ts';
 import { addr, remote, tssh } from './ssh.ts';
 
@@ -213,7 +213,7 @@ async function settleOnHost(run: Run, name: string): Promise<void> {
   if (account(run.config, tag)?.provider !== 'libvirt') return;
   const { progress, env } = run;
   if (!(await step(progress, 'Remove the seed', 'seed', () => onHost(run, tag, 'eject', [name])))) {
-    progress.warn(`could not remove the seed of ${name} from ${tag}; it holds a used tailnet key: ssh ${tag} rm /var/lib/node-ctl/${name}.iso`);
+    progress.warn(`could not remove the seed of ${name} from ${tag}; it holds a used tailnet key: ssh ${sshTo(run.config, tag)} rm /var/lib/node-ctl/${name}.iso`);
   }
   if (!(await step(progress, 'Grow the root filesystem', 'grow', () => remote(name, GROW_ROOT, { progress, env })))) {
     progress.warn(`could not grow the root filesystem of ${name} to its disk`);

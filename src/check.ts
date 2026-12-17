@@ -7,7 +7,7 @@ import { accounts, loadConfig, resticEnv, type Config } from './config.ts';
 import { UserError } from './errors.ts';
 import { request } from './http.ts';
 import { machineNames, readMachine } from './inventory.ts';
-import { hostInfo, ram } from './libvirt.ts';
+import { hostInfo, ram, round } from './libvirt.ts';
 import { paths } from './paths.ts';
 import { ActionFailure, type Progress } from './progress/progress.ts';
 import { spawn } from './proc.ts';
@@ -102,7 +102,7 @@ export async function probeCredentials(progress: Progress, config: Config, env: 
         progress.concurrent(`c5-${tag}`, `libvirt host (${tag})`, 'libvirt', async () => {
           const info = await hostInfo({ config, env }, tag, 'check');
           const r = ram(info, config.libvirt[tag]!);
-          return `RAM ${Math.floor((r.room - r.held) * 10) / 10}/${r.room}G free, pool ${info.freeGb}/${info.poolGb}G free`;
+          return `RAM ${round(r.room - r.held)}/${r.room}G free, pool ${info.freeGb}/${info.poolGb}G free`;
         }),
       );
     }

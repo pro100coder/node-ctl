@@ -103,13 +103,13 @@ libvirt:
     reserve_ram_gb: 8
     types:
       small: {vcpus: 2, ram_gb: 4, disk_gb: 40}
-  hv2:
+  kvm2:
     types: {big: {vcpus: 8, ram_gb: 16, disk_gb: 200}}
 `;
 
 test('a libvirt host is an account: its tag says the provider, it has no credentials, and the defaults fill what it leaves out', () => {
   const c = loadConfig(file(HOSTS), env);
-  expect(accounts(c)).toEqual(['main', 'kvm1', 'hv2']);
+  expect(accounts(c)).toEqual(['main', 'kvm1', 'kvm2']);
   expect(account(c, 'kvm1')).toEqual({ tag: 'kvm1', provider: 'libvirt' });
   expect(credentials(c, 'kvm1')).toEqual({});
   expect(c.libvirt.kvm1).toEqual({
@@ -120,7 +120,7 @@ test('a libvirt host is an account: its tag says the provider, it has no credent
     reserve_ram_gb: 8,
     types: { small: { vcpus: 2, ram_gb: 4, disk_gb: 40 } },
   });
-  expect(c.libvirt.hv2).toMatchObject({ host: 'hv2', reserve_ram_gb: 4 }); // ssh resolves the tag through ~/.ssh/config
+  expect(c.libvirt.kvm2).toMatchObject({ host: 'kvm2', reserve_ram_gb: 4 }); // ssh resolves the tag through ~/.ssh/config
 });
 
 test('a libvirt tag that is also a cloud account is refused like any tag under two providers', () => {

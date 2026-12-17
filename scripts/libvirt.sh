@@ -59,12 +59,14 @@ op_create() {
   fi
   grow "$vg/$name" "$disk"
   dir=$(mktemp -d)
-  (
-    umask 077
-    cat >"$dir/user-data"
-    printf 'instance-id: %s\nlocal-hostname: %s\n' "$name" "$name" >"$dir/meta-data"
-    cloud-localds "$seed.tmp" "$dir/user-data" "$dir/meta-data"
-  ) || { rm -rf "$dir"; exit 1; }
+  # user-data holds the tailnet key: gone however this ends, and never readable by anyone else meanwhile
+  # shellcheck disable=SC2064 # expanded now: the trap fires after this function's locals are gone
+  trap "rm -rf '$dir' '$seed.tmp'" EXIT
+  umask 077
+  cat >"$dir/user-data"
+  # a new instance-id per seed: on a disk a cut-short create left, cloud-init would skip the new key otherwise
+  printf 'instance-id: %s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" >"$dir/meta-data"
+  cloud-localds "$seed.tmp" "$dir/user-data" "$dir/meta-data"
   mv "$seed.tmp" "$seed"
   # q35 with BIOS boot, as the cloud image expects; cache=none and io=native suit a raw block device,
   # discard=unmap hands blocks the guest frees back to the thin pool. libvirt picks the MAC.
@@ -98,7 +100,6 @@ op_create() {
 </domain>
 XML
   virsh define "$dir/domain.xml" >/dev/null
-  rm -rf "$dir"
   op_start "$name"
 }
 
@@ -137,18 +138,19 @@ op_restart() { # an ACPI reboot; a guest that has not rebooted within 2 minutes 
   rm -f "$log"
 }
 
-# resize <name> <vcpus> <ram GB> <disk GB> on a shut-off domain: maximum and current, in the order that works
-# whether they go up or down; the disk only grows.
+# resize <name> <vcpus> <ram GB> <disk GB> on a shut-off domain: the disk first (it only grows, and is what can fail
+# for want of room), so a failure leaves the domain's vCPUs and memory those of the preset the inventory goes back
+# to; then maximum and current, in the order that works whether they go up or down.
 op_resize() {
   local name=$1 vcpus=$2 kib=$(($3 * 1048576)) disk=$4
   [ "$(state "$name")" = shut_off ] || { echo "$name is not shut off" >&2; exit 1; }
   ours "$name" || { echo "$vg/$name is not a machine disk in $pool" >&2; exit 1; }
+  grow "$vg/$name" "$disk"
   virsh setvcpus "$name" "$vcpus" --config --maximum >/dev/null 2>&1 || true # up: the maximum first
   virsh setvcpus "$name" "$vcpus" --config >/dev/null
   virsh setvcpus "$name" "$vcpus" --config --maximum >/dev/null # down: the current first
   virsh setmaxmem "$name" "$kib" --config >/dev/null            # lowers the current memory with it
   virsh setmem "$name" "$kib" --config >/dev/null
-  grow "$vg/$name" "$disk"
 }
 
 op_destroy() { # the domain, its disk and its seed; what is already gone is skipped

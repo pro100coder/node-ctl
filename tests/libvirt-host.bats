@@ -19,7 +19,7 @@ echo "virsh $*" >>"$HV_LOG"
 d=$HV/dom/${2:-}
 case $1 in
   domstate) [ -f "$d" ] || exit 1; cat "$d"; echo ;;
-  define) n=$(sed -n 's:.*<name>\(.*\)</name>.*:\1:p' "$2"); cp "$2" "$HV/$n.xml"; echo "shut off" >"$HV/dom/$n" ;;
+  define) [ "${HV_FAIL:-}" != define ] || exit 1; n=$(sed -n 's:.*<name>\(.*\)</name>.*:\1:p' "$2"); cp "$2" "$HV/$n.xml"; echo "shut off" >"$HV/dom/$n" ;;
   start) echo running >"$d" ;;
   shutdown | destroy) echo "shut off" >"$d" ;;
   undefine) rm "$d" ;;
@@ -40,11 +40,11 @@ case $1 in
   lvs) f=$(lv "$last"); [ -f "$f" ] || exit 5
        case "$*" in *pool_lv*) echo "  $(cut -d' ' -f1 "$f")" ;; *data_percent*) echo "  340.00 25.00" ;; *lv_size*) echo "  $(cut -d' ' -f2 "$f")" ;; esac ;;
   lvcreate) n=$(echo "$*" | sed 's/.*-n \([^ ]*\).*/\1/'); cp "$(lv "$last")" "$HV/lv/$n" ;;
-  lvextend) size=$(echo "$*" | sed 's/.*-L \([0-9]*\)g.*/\1/'); echo "vms $size.00" >"$(lv "$last")" ;;
+  lvextend) [ "${HV_FAIL:-}" != lvextend ] || exit 5; size=$(echo "$*" | sed 's/.*-L \([0-9]*\)g.*/\1/'); echo "vms $size.00" >"$(lv "$last")" ;;
   lvremove) rm "$(lv "$last")" ;;
 esac
 EOF
-  printf '#!/usr/bin/env bash\necho "cloud-localds $*" >>"$HV_LOG"; cat "$2" > "$1"\n' >"$bin/cloud-localds"
+  printf '#!/usr/bin/env bash\necho "cloud-localds $*" >>"$HV_LOG"; cat "$2" > "$1"; cp "$3" "$HV/meta-data"\n' >"$bin/cloud-localds"
   chmod +x "$bin"/*
   export PATH="$bin:$PATH"
 }
@@ -149,4 +149,22 @@ host() { { cat "$BATS_TEST_DIRNAME/../scripts/libvirt.sh"; printf '%s' "${HV_INP
   run host destroy '-rf'
   [ "$status" -eq 2 ]
   ! grep -q virsh "$HV_LOG" || false
+}
+
+@test "a create that fails after the seed leaves no cloud-config behind, and the seed it made says a new instance" {
+  export TMPDIR="$BATS_TEST_TMPDIR/tmp"; mkdir -p "$TMPDIR"
+  HV_FAIL=define HV_INPUT=$'#cloud-config\nTS_AUTHKEY=tskey-auth-SECRET\n' run host create web 2 4 40
+  [ "$status" -ne 0 ]
+  [ -z "$(ls -A "$TMPDIR")" ] # user-data held the tailnet key
+  [ ! -e "$NODE_CTL_SEEDS/web.iso.tmp" ]
+  grep -q "^instance-id: web-[0-9][0-9]*$" "$HV/meta-data" # cloud-init runs the new key even on a disk it already ran on
+}
+
+@test "a resize the pool cannot grow leaves the VM's vCPUs and memory as they were" {
+  host create web 2 4 40 </dev/null
+  host stop web
+  : >"$HV_LOG"
+  HV_FAIL=lvextend run host resize web 4 8 80
+  [ "$status" -ne 0 ]
+  ! grep -q "virsh set" "$HV_LOG" || false
 }

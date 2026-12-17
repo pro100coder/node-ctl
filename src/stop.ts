@@ -14,7 +14,7 @@ import { freeTailnetName } from './create.ts';
 import { UserError } from './errors.ts';
 import { createImage, pruneImages, serverAction } from './hetzner.ts';
 import { editMachine, exists, machineNames, readMachine } from './inventory.ts';
-import { capacity, hostInfo, onHost, presetOf, type HostInfo } from './libvirt.ts';
+import { capacity, onHost, presetOf, readHost, type HostInfo } from './libvirt.ts';
 import { ActionFailure } from './progress/progress.ts';
 import { actionRun } from './proc.ts';
 import { waitReady } from './ready.ts';
@@ -28,7 +28,7 @@ const tagOf = (run: Run, name: string) => readMachine(run.p.servers, name).accou
 const token = (run: Run, name: string) => run.config.hetzner[tagOf(run, name)] ?? '';
 const providerOf = (run: Run, name: string) => exists(run.config, run.p.servers, name).account.provider;
 // The disk stays where it is: a stop is a power-off, a start a power-on, and the tailnet node stays.
-const powered = (run: Run, name: string) => providerOf(run, name) !== 'hetzner';
+const powerCycled = (run: Run, name: string) => providerOf(run, name) !== 'hetzner';
 
 // An inventory write as a step of its own: a full disk or a broken entry fails it with the reason.
 export function writeInventory(run: Run, name: string, change: Parameters<typeof editMachine>[2]): Promise<boolean> {
@@ -85,11 +85,7 @@ export async function roomToStart(run: Run, names: string[], fresh = false): Pro
     if (account.provider !== 'libvirt') continue;
     let info = infos.get(account.tag);
     if (!info) {
-      try {
-        info = await hostInfo(run, account.tag);
-      } catch (e) {
-        throw new UserError(`could not read ${account.tag}: ${text(e)}; node-ctl check`);
-      }
+      info = await readHost(run, account.tag);
       infos.set(account.tag, info);
     }
     const preset = presetOf(run.config, account.tag, machine.type);
@@ -139,7 +135,7 @@ async function stopSteps(run: Run, name: string): Promise<boolean> {
     run.progress.warn(text(e));
     return false;
   }
-  if (powered(run, name)) {
+  if (powerCycled(run, name)) {
     // The instance (or the VM) stays, a Contabo one billed: powered off, its node keeps its place in the tailnet
     // and comes back with it. Nothing to log out of and nothing to snapshot (ADR-0018, ADR-0026).
     if (!(await power(run, name, false))) return false;
@@ -153,11 +149,11 @@ async function stopSteps(run: Run, name: string): Promise<boolean> {
 }
 
 const stopPlan = (run: Run, name: string, ...then: string[]) =>
-  powered(run, name) ? run.progress.plan('Power off', 'Write inventory', ...then) : run.progress.plan('Leave the tailnet', 'Snapshot the root disk', 'Write inventory', ...then);
+  powerCycled(run, name) ? run.progress.plan('Power off', 'Write inventory', ...then) : run.progress.plan('Leave the tailnet', 'Snapshot the root disk', 'Write inventory', ...then);
 
 // Why that machine is still running, in its provider's words.
 const stopFailed = (run: Run, name: string) =>
-  powered(run, name)
+  powerCycled(run, name)
     ? `could not power ${name} off; retry: node-ctl stop ${name}`
     : `could not snapshot the root disk of ${name}; it is powered off and nothing is lost, retry: node-ctl stop ${name}`;
 
@@ -224,7 +220,7 @@ export const stop = async (ctx: Ctx): Promise<number | void> => {
 async function startSteps(run: Run, name: string, type: string, till: number | undefined, ...then: string[]): Promise<string | undefined> {
   const { progress } = run;
   const steps = ['Write inventory', ...(till === undefined ? [] : ['Schedule the stop'])];
-  if (powered(run, name)) {
+  if (powerCycled(run, name)) {
     // Its instance was only powered off, so it still holds its tailnet node and its name with it. A
     // machine that was never applied is powered on by nobody: the API has nothing to find, which is why
     // this is a warning and the apply below creates it.

@@ -3002,3 +3002,16 @@ libvirt  kvm1     1         RAM 56/60G, pool 255/340G" ]
   [ "$status" -eq 1 ]
   said "check failed"
 }
+
+@test "create on a libvirt host refuses a name the host already has a VM of, and a VM the host fails to make fails the apply" {
+  libvirt
+  mkdir -p "$BATS_TEST_TMPDIR/hv"; echo "running 1048576" > "$BATS_TEST_TMPDIR/hv/byhand" # a VM someone made by hand
+  run "$RAE" create byhand --account kvm1 --type small
+  [ "$status" -eq 1 ]
+  [[ $output == *"kvm1 already has a VM named byhand that is not in the inventory"* ]] || false
+  [ ! -e "$SERVERS_DIR/byhand.json" ]
+  STUB_HV_FAIL=create run "$RAE" create vm1 --account kvm1 --type small
+  [ "$status" -eq 1 ]
+  [[ $output == *"terraform apply failed"* ]] || false
+  ! grep -q "cloud-init status --wait" "$STUB_LOG" || false # no wait for a VM that is not there
+}

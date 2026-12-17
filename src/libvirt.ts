@@ -28,7 +28,7 @@ export interface HostInfo {
 }
 
 const GB = (kib: number) => kib / 1048576;
-const round = (gb: number) => Math.floor(gb * 10) / 10;
+export const round = (gb: number) => Math.floor(gb * 10) / 10; // a tenth of a GB, never more than there is
 
 // The answer of the info operation: MemTotal, the pool's size and data%, then a line per domain.
 export function parseInfo(text: string): HostInfo {
@@ -92,6 +92,18 @@ export async function hostInfo(h: Host, tag: string, op: 'info' | 'check' = 'inf
   if (r.status !== 0) throw new Error(r.stderr.replace(/\n+$/, '') || `ssh to ${tag} failed with ${r.status}`);
   return parseInfo(r.stdout);
 }
+
+// What a command that is about to act on a host must read first: a host that does not answer is the user's to fix.
+export async function readHost(h: Host, tag: string): Promise<HostInfo> {
+  try {
+    return await hostInfo(h, tag);
+  } catch (e) {
+    throw new UserError(`could not read ${tag}: ${e instanceof Error ? e.message : String(e)}; node-ctl check`);
+  }
+}
+
+// The ssh destination of a host, for a command the user runs there by hand.
+export const sshTo = (config: Config, tag: string) => `${config.libvirt[tag]!.user}@${config.libvirt[tag]!.host}`;
 
 // What a libvirt machine cannot have, refused with the way it does get it.
 export const NO_VOLUME = 'no volumes on a libvirt host: a bigger disk is a bigger preset (node-ctl resize)';
