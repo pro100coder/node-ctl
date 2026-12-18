@@ -4,7 +4,7 @@
 import type { Config, LibvirtHost, Preset } from './config.ts';
 import { UserError } from './errors.ts';
 import type { Progress } from './progress/progress.ts';
-import { spawn } from './proc.ts';
+import { clean, spawn } from './proc.ts';
 import script from '../scripts/libvirt.sh' with { type: 'text' };
 
 type Env = Record<string, string | undefined>;
@@ -82,7 +82,7 @@ export function onHost(h: Host, tag: string, op: string, args: (string | number)
   if (!host) throw new UserError(`no libvirt host ${tag} in ${h.config.file}`);
   const { progress } = h;
   const onLine = progress
-    ? (line: string, stream: 'stdout' | 'stderr') => (line.startsWith('warning: ') ? progress.warn(line.slice('warning: '.length)) : progress.log(line, stream))
+    ? (line: string, stream: 'stdout' | 'stderr') => (line.startsWith('warning: ') ? progress.warn(line.slice('warning: '.length)) : progress.log(clean(line), stream))
     : undefined;
   return spawn(argv(host, op, args), { stdin: script + input, env: h.env, onLine });
 }

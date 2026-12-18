@@ -208,7 +208,9 @@ export const stop = async (ctx: Ctx): Promise<number | void> => {
       if (!ok) failed.push(name);
     }
   }
-  await apply(config, p, progress, env);
+  // a machine that failed to stop is reported below, so its host being down need not fail the others' apply
+  const asked = (args[0] === '--all' ? names : args).filter((n) => !failed.includes(n));
+  await apply(config, p, progress, env, asked.map((n) => tagOf(run, n)));
   if (failed.length) {
     const list = failed.join(' ');
     throw new UserError(`could not stop: ${list}; they are still in the inventory as running and nothing is lost, retry: node-ctl stop ${list}`);
@@ -293,7 +295,7 @@ export const start = async (ctx: Ctx): Promise<number | void> => {
   await roomToStart(run, [name]);
   const failure = await startSteps(run, name, retype ? type : '', till, 'Apply Terraform', `Wait for ${name}`);
   if (failure !== undefined) throw new UserError(failure);
-  await apply(config, p, progress, env, `node-ctl apply ${name}`); // it finishes the start: wait_ready included
+  await apply(config, p, progress, env, [account.tag], `node-ctl apply ${name}`); // it finishes the start: wait_ready included
   if (!(await waitReady(run, name))) return 1;
   await catoAfterStart(run, name);
   ctx.io.stdout.write(`ready: node-ctl ssh ${name}\n`);
@@ -320,7 +322,7 @@ async function startMany(ctx: Ctx, run: Run, names: string[], till: number | und
   }
   const why = () => `could not start: ${failed.join(' ')}; they are still stopped, retry: node-ctl start ${failed.join(' ')}`;
   if (!started.length) throw new UserError(why());
-  await apply(config, p, progress, env, `node-ctl apply ${started.join(' ')}`);
+  await apply(config, p, progress, env, started.map((n) => tagOf(run, n)), `node-ctl apply ${started.join(' ')}`);
   for (const name of started) {
     if (!(await waitReady(run, name))) continue;
     await catoAfterStart(run, name);
@@ -361,7 +363,7 @@ export const destroy = async (ctx: Ctx): Promise<number | void> => {
     }
   });
   if (!removed) return 1;
-  await apply(config, p, progress, env);
+  await apply(config, p, progress, env, [account.tag]);
   // A logged-out tagged node stays listed, offline, until something deletes it: only the next create of the name did.
   if (!(await freeTailnetName(run, name))) progress.warn(`could not delete the tailnet node of ${name}; remove it in the admin console`);
 };

@@ -393,7 +393,7 @@ export const init: Handler = async (ctx) => {
   ctx.progress.plan(...steps, 'Apply Terraform');
   for (const s of steps) await ctx.progress.withAction(s, s, () => run.step(s));
   ctx.progress.info('credentials verified; registering the ssh key with Hetzner');
-  await apply(run.config, run.p, ctx.progress, ctx.io.env);
+  await apply(run.config, run.p, ctx.progress, ctx.io.env, []); // about the clouds' accounts, no host's machine
   ctx.progress.info('done: node-ctl create dev1');
 };
 
@@ -416,5 +416,5 @@ export const accountsCommand: Handler = async (ctx) => {
   ctx.progress.info(`Writing ${run.p.config} after every account; a failed check repeats the question, Ctrl-C keeps what is saved.`);
   ctx.progress.plan(provider, 'Apply Terraform');
   await ctx.progress.withAction(provider, provider, () => run.step(provider));
-  await apply(run.config, run.p, ctx.progress, ctx.io.env);
+  await apply(run.config, run.p, ctx.progress, ctx.io.env, []); // about the clouds' accounts, no host's machine
 };

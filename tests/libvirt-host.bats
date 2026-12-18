@@ -12,7 +12,7 @@ setup() {
   echo " 340.00" >"$HV/lv/vms"
   echo " 100.00" >"$HV/lv/root" # the host's own root: no pool
   local bin=$BATS_TEST_TMPDIR/bin
-  # domains are files holding their state; define records the XML, every call its argv
+  # domains are files holding their state (HV_DEAF: a guest that ignores ACPI); define records the XML, every call its argv
   cat >"$bin/virsh" <<'EOF'
 #!/usr/bin/env bash
 echo "virsh $*" >>"$HV_LOG"
@@ -22,7 +22,10 @@ case $1 in
   domstate) [ -f "$d" ] || exit 1; cat "$d"; echo ;;
   define) [ "${HV_FAIL:-}" != define ] || exit 1; n=$(sed -n 's:.*<name>\(.*\)</name>.*:\1:p' "$2"); cp "$2" "$HV/$n.xml"; echo "shut off" >"$HV/dom/$n" ;;
   start) echo running >"$d" ;;
-  shutdown | destroy) echo "shut off" >"$d" ;;
+  shutdown) [ -n "${HV_DEAF:-}" ] || echo "shut off" >"$d" ;;
+  destroy) echo "shut off" >"$d" ;;
+  event) [ -n "${HV_DEAF:-}" ] || echo "event 'reboot' for domain '$2'"; echo "events received: 1" ;;
+  net-info) [ "${HV_FAIL:-}" != net ] || { echo "error: Network not found" >&2; exit 1; } ;;
   undefine) rm "$d" ;;
   list) ls "$HV/dom"; echo ;;
   dominfo) echo "Max memory:     4194304 KiB" ;;
@@ -46,6 +49,7 @@ case $1 in
 esac
 EOF
   printf '#!/usr/bin/env bash\necho "cloud-localds $*" >>"$HV_LOG"; cat "$2" > "$1"; cp "$3" "$HV/meta-data"\n' >"$bin/cloud-localds"
+  printf '#!/usr/bin/env bash\necho "sleep $*" >>"$HV_LOG"\n' >"$bin/sleep" # the waits are counted, not sat through
   chmod +x "$bin"/*
   export PATH="$bin:$PATH"
 }
@@ -178,4 +182,55 @@ host() { { cat "$BATS_TEST_DIRNAME/../scripts/libvirt.sh"; printf '%s' "${HV_INP
   HV_DOWN=1 run host destroy web
   [ "$status" -eq 1 ]
   [ -f "$HV/lv/web" ] # its disk stays: an unanswered virsh is not an absent VM
+}
+
+@test "stop powers a guest that ignores the shutdown off after two minutes, and says so" {
+  HV_INPUT=$'#cloud-config\n' host create web 2 4 40
+  HV_DEAF=1 run host stop web
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HV/dom/web")" = "shut off" ]
+  [[ $output == *"warning: web did not shut down within 2 minutes"* ]] || false
+  [ "$(sed -n 's/^sleep //p' "$HV_LOG" | awk '{ s += $1 } END { print s }')" = 120 ]
+  : >"$HV_LOG"
+  host start web
+  run host stop web # one that listens is never cut off
+  [ "$status" -eq 0 ]
+  ! grep -q "virsh destroy" "$HV_LOG" || false
+}
+
+@test "restart asks the guest to reboot and resets only one that did not" {
+  HV_INPUT=$'#cloud-config\n' host create web 2 4 40
+  run host restart web
+  [ "$status" -eq 0 ]
+  grep -q "virsh reboot web" "$HV_LOG"
+  ! grep -q "virsh reset" "$HV_LOG" || false
+  HV_DEAF=1 run host restart web
+  [ "$status" -eq 0 ]
+  grep -q "virsh reset web" "$HV_LOG"
+  [[ $output == *"warning: web did not reboot within 2 minutes; reset it"* ]] || false
+  host stop web
+  : >"$HV_LOG"
+  run host restart web # a VM that is off has nothing to reboot
+  [ "$status" -eq 3 ]
+  ! grep -q "virsh reboot" "$HV_LOG" || false
+}
+
+@test "check names what a host lacks, and answers as info does when it lacks nothing" {
+  run --separate-stderr host check
+  [ "$status" -eq 0 ]
+  [ "${lines[1]}" = "pool_gb   340.00 25.00" ]
+  HV_FAIL=net run host check
+  [ "$status" -eq 1 ]
+  [[ $output == *"no libvirt network default"* ]] || false
+  rm "$HV/lv/noble"
+  run host check
+  [ "$status" -eq 1 ]
+  [[ $output == *"no base image vg0/noble"* ]] || false
+  rm "$HV/lv/vms"
+  run host check
+  [ "$status" -eq 1 ]
+  [[ $output == *"no thin pool vg0/vms"* ]] || false
+  NODE_CTL_SEEDS="$BATS_TEST_TMPDIR/nowhere" run host check
+  [ "$status" -eq 1 ]
+  [[ $output == *"nowhere is missing or not writable"* ]] || false
 }

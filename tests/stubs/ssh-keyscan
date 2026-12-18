@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Test stub: the host keys of the last argument. STUB_KEYSCAN_RC=1 fakes a name nothing answers under.
+# STUB_KEYSCAN_BANNER=1 prints the "# host:22 SSH-2.0-..." line newer OpenSSH puts on stdout.
 echo "ssh-keyscan: $*" >> "$STUB_LOG"
 [ "${STUB_KEYSCAN_RC:-0}" = 0 ] || { echo "getaddrinfo failed" >&2; exit "$STUB_KEYSCAN_RC"; }
 host=''
 for host in "$@"; do :; done
+[ -z "${STUB_KEYSCAN_BANNER:-}" ] || echo "# $host:22 SSH-2.0-OpenSSH_9.6"
 echo "$host ssh-ed25519 AAAAhostkey-$host"

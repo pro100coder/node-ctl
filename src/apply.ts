@@ -79,25 +79,23 @@ interface Vms {
 
 // What the host lacks of its running machines: a VM (a create, a restore, one lost by hand), or only its power
 // (its guest shut itself down, a start cut short). Read before that host's Terraform, so a missing VM whose preset
-// is gone from the config mints no key.
-async function readVms(config: Config, at: Where, progress: Progress, env: Env, tag: string): Promise<Vms> {
+// is gone from the config mints no key. undefined when the host could not be read.
+async function readVms(config: Config, at: Where, progress: Progress, env: Env, tag: string): Promise<Vms | undefined> {
   const vms: Vms = { missing: new Map(), off: [] };
   const wanted = runningOn(config, at.servers, [tag]);
   if (!wanted.length) return vms;
-  await step(progress, `Read ${tag}`, 'host', async () => {
+  const read = await progress.withAction(`Read ${tag}`, 'host', async () => {
     try {
       const { domains } = await hostInfo({ config, env }, tag);
       for (const name of wanted) {
         if (!domains[name]) vms.missing.set(name, presetOf(config, tag, readMachine(at.servers, name).type));
         else if (domains[name].state === 'shut_off') vms.off.push(name);
       }
-      return { status: 0 };
     } catch (e) {
-      progress.log(e instanceof Error ? e.message : String(e), 'stderr');
-      return { status: 1 };
+      throw new ActionFailure(e instanceof Error ? e.message : String(e));
     }
   });
-  return vms;
+  return read ? vms : undefined;
 }
 
 // Terraform has minted the keys and rendered the cloud-configs; a missing VM is made from them, one that is off
@@ -135,8 +133,10 @@ async function libvirtMachines(config: Config, at: Where, progress: Progress, en
   }
 }
 
-// do_apply: what the Apply Terraform step runs; resize runs it alone, to undo its edit when it fails.
-export async function doApply(config: Config, at: Where, progress: Progress, env: Env): Promise<void> {
+// do_apply: what the Apply Terraform step runs; resize runs it alone, to undo its edit when it fails. tags: the
+// accounts of the machines the command is about. A libvirt host that does not answer fails the apply when it is
+// one of them, or when there are none (the whole inventory); otherwise it is left as it is, with a warning.
+export async function doApply(config: Config, at: Where, progress: Progress, env: Env, tags?: string[]): Promise<void> {
   const tf = { config, home: at.home, servers: at.servers, progress, env };
   await step(progress, 'terraform init', 'init', () => tfInit(tf, 'hetzner'));
   if (Object.keys(config.contabo).length) await step(progress, 'terraform init (contabo)', 'init', () => tfInit(tf, 'contabo'));
@@ -145,6 +145,11 @@ export async function doApply(config: Config, at: Where, progress: Progress, env
     const provider = account(config, tag)?.provider;
     if (provider === 'contabo') await contaboInstancesFirst(config, at, progress, env, tag);
     const vms = provider === 'libvirt' ? await readVms(config, at, progress, env, tag) : undefined;
+    if (provider === 'libvirt' && !vms) {
+      if (!tags || tags.includes(tag)) throw new ActionFailure(`could not read ${tag}`);
+      progress.warn(`${tag} was skipped: its machines are as they were; once it answers: node-ctl apply`);
+      continue;
+    }
     await step(progress, `terraform apply (${tag})`, 'apply', () => tfAccount(tf, tag, ['apply', '-input=false', '-no-color', '-auto-approve']));
     if (vms) await libvirtMachines(config, at, progress, env, tag, vms);
   }
@@ -172,10 +177,10 @@ export async function updateSshConfig(servers: string, file: string, progress: P
   }
 }
 
-export async function apply(config: Config, at: Where, progress: Progress, env: Env, retry = 'node-ctl apply'): Promise<void> {
+export async function apply(config: Config, at: Where, progress: Progress, env: Env, tags?: string[], retry = 'node-ctl apply'): Promise<void> {
   ensureAccounts(config, at.servers); // a machine of an unknown account is in no workspace, and no apply would ever see it
   await hostKey(config, at.servers, progress, env); // not loaded: the host's own step fails and says so
-  if (!(await progress.withAction('Apply Terraform', 'apply', () => doApply(config, at, progress, env)))) {
+  if (!(await progress.withAction('Apply Terraform', 'apply', () => doApply(config, at, progress, env, tags)))) {
     throw new UserError(`terraform apply failed: the inventory is updated, the infrastructure is not; fix the cause, then: ${retry}`);
   }
   for (const name of machineNames(at.servers)) {

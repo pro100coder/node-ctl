@@ -173,10 +173,17 @@ export async function installAgentFiles(run: Run, name: string): Promise<boolean
 }
 
 // Funnel's configuration lives in tailscaled's state on the root disk, which a rebuild throws away, so
-// the inventory (.funnel: path -> port) is the source of truth and is replayed whole.
+// the inventory (.funnel: path -> port) is the source of truth and is replayed whole. Only port 443 is cleared
+// first: tailscale funnel reset wipes every serve port of the machine, the tailnet-only ones set by hand too.
+// off fails where nothing is served on 443, hence the question (to node: provision.sh installs it, not jq).
+// timeout: for a machine the tailnet's policy does not allow Funnel, tailscale prints a URL and waits for ever.
+const CLEAR_443 = `set -euo pipefail
+on=$(tailscale serve status --json | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.parse(s).TCP?.["443"] ? "yes" : ""))')
+[ -z "$on" ] || tailscale funnel --https=443 off
+`;
 function funnelScript(funnel: Record<string, number>): string {
-  const entries = Object.entries(funnel).map(([path, port]) => `tailscale funnel --bg --set-path ${path} ${port}\n`);
-  return `set -euo pipefail\ntailscale funnel reset\n${entries.join('')}`;
+  const entries = Object.entries(funnel).map(([path, port]) => `timeout 120 tailscale funnel --bg --set-path ${path} ${port}\n`);
+  return CLEAR_443 + entries.join('');
 }
 
 export function updateFunnel(run: Run, name: string): Promise<boolean> {

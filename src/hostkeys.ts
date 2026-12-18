@@ -95,7 +95,7 @@ export async function refreshKnownHosts(run: Run, name: string): Promise<boolean
   for (const host of await names(name, run.env)) {
     await spawn(['ssh-keygen', '-q', '-R', host, '-f', file], { env: run.env }); // a name that was never there is not an error
     const scan = await spawn(['ssh-keyscan', '-T', '10', host], { env: run.env });
-    const keys = scan.status === 0 ? scan.stdout.replace(/\n+$/, '') : '';
+    const keys = scan.status === 0 ? scan.stdout.split('\n').filter((l) => l && !l.startsWith('#')).join('\n') : ''; // newer ones print a comment per key
     await updateOrcaKey(run.p.orcaProfiles, host, keys, run.env);
     if (!keys) continue;
     try {
