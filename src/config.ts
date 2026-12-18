@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { UserError } from './errors.ts';
 
-type Provider = 'hetzner' | 'contabo';
+export type Provider = 'hetzner' | 'contabo' | 'libvirt';
 
 interface ContaboAccount {
   client_id: string;
@@ -13,10 +13,28 @@ interface ContaboAccount {
   password: string;
 }
 
+// A size preset of a libvirt host: what `type` names in the inventory of a machine there.
+export interface Preset {
+  vcpus: number;
+  ram_gb: number;
+  disk_gb: number;
+}
+
+// A KVM host reached over ssh as a user of its own (ADR-0026); nothing secret, ssh's own keys get in.
+export interface LibvirtHost {
+  host: string; // the ssh destination; ~/.ssh/config may resolve it
+  user: string;
+  pool: string; // <vg>/<thin pool>: every machine's disk is a thin LV <vg>/<name> in it
+  base: string; // <vg>/<lv>: the base image every new disk is a thin snapshot of
+  reserve_ram_gb: number;
+  types: Record<string, Preset>;
+}
+
 export interface Config {
   file: string; // as the messages name it
   hetzner: Record<string, string>; // tag → API token
   contabo: Record<string, ContaboAccount>;
+  libvirt: Record<string, LibvirtHost>;
   tailscale: { client_id: string; client_secret: string };
   restic: { repository: string; password: string; access_key_id: string; secret_access_key: string };
   sshPublicKeyFile: string;
@@ -37,6 +55,39 @@ function str(v: unknown, file: string, key: string, fallback = ''): string {
   if (typeof v === 'string') return v;
   if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
   throw new UserError(`${file}: ${key} must be a string`);
+}
+
+// These reach a shell on the host as words of a command: plain values only, checked here once.
+const LV = /^[A-Za-z0-9+_.][A-Za-z0-9+_.-]*\/[A-Za-z0-9+_.][A-Za-z0-9+_.-]*$/;
+const WORD = /^[A-Za-z0-9_.][A-Za-z0-9_.@:-]*$/;
+
+function libvirtHost(tag: string, raw: Raw, file: string): LibvirtHost {
+  const at = `libvirt.${tag}`;
+  const text = (key: string, fallback: string, re: RegExp, what: string) => {
+    const v = str(raw[key], file, `${at}.${key}`, fallback);
+    if (!re.test(v)) throw new UserError(`${file}: ${at}.${key} must be ${what}`);
+    return v;
+  };
+  const whole = (v: unknown, key: string, fallback?: number) => {
+    if ((v === undefined || v === null) && fallback !== undefined) return fallback;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) throw new UserError(`${file}: ${key} must be a whole number above 0`);
+    return v;
+  };
+  const types: Record<string, Preset> = {};
+  for (const [name, value] of Object.entries(mapping(raw.types, file, `${at}.types`))) {
+    const p = mapping(value, file, `${at}.types.${name}`);
+    const key = (k: string) => `${at}.types.${name}.${k}`;
+    types[name] = { vcpus: whole(p.vcpus, key('vcpus')), ram_gb: whole(p.ram_gb, key('ram_gb')), disk_gb: whole(p.disk_gb, key('disk_gb')) };
+  }
+  const pool = text('pool', 'vg0/vms', LV, '<vg>/<lv>');
+  return {
+    host: text('host', tag, WORD, 'a host name or address'),
+    user: text('user', 'node-ctl', WORD, 'a user name'),
+    pool,
+    base: text('base', `${pool.split('/')[0]}/noble`, LV, '<vg>/<lv>'),
+    reserve_ram_gb: raw.reserve_ram_gb === 0 ? 0 : whole(raw.reserve_ram_gb, `${at}.reserve_ram_gb`, 4),
+    types,
+  };
 }
 
 export function loadConfig(file: string, env: Record<string, string | undefined>): Config {
@@ -65,6 +116,8 @@ export function loadConfig(file: string, env: Record<string, string | undefined>
       password: field(a, 'password', at),
     };
   }
+  const libvirt: Record<string, LibvirtHost> = {};
+  for (const [tag, value] of Object.entries(section('libvirt'))) libvirt[tag] = libvirtHost(tag, mapping(value, file, `libvirt.${tag}`), file);
   const ts = section('tailscale');
   const restic = section('restic');
   const defaults = section('defaults');
@@ -74,6 +127,7 @@ export function loadConfig(file: string, env: Record<string, string | undefined>
     file,
     hetzner,
     contabo,
+    libvirt,
     tailscale: { client_id: field(ts, 'client_id', 'tailscale'), client_secret: field(ts, 'client_secret', 'tailscale') },
     restic: {
       repository: field(restic, 'repository', 'restic'),
@@ -92,21 +146,21 @@ export function loadConfig(file: string, env: Record<string, string | undefined>
   };
 }
 
-// Every tag, Hetzner first, each provider's sorted (jq keys): apply, check and the messages list them so.
+// Every tag, Hetzner first, then Contabo, then the libvirt hosts, each provider's sorted (jq keys):
+// apply, check and the messages list them so.
 export function accounts(c: Config): string[] {
-  return [...Object.keys(c.hetzner).sort(), ...Object.keys(c.contabo).sort()];
+  return [...Object.keys(c.hetzner).sort(), ...Object.keys(c.contabo).sort(), ...Object.keys(c.libvirt).sort()];
 }
+
+const NAMES = { hetzner: 'a Hetzner', contabo: 'a Contabo', libvirt: 'a libvirt' };
 
 // The account a tag names, undefined for an unknown tag. A tag under both providers cannot say where a
 // machine lives, so it is refused at the lookup (as ensure_account did), not at load: init must still
 // be able to read the file to fix it.
 export function account(c: Config, tag: string): { tag: string; provider: Provider } | undefined {
-  const h = Object.hasOwn(c.hetzner, tag);
-  const k = Object.hasOwn(c.contabo, tag);
-  if (h && k) throw new UserError(`the tag ${tag} names a Hetzner and a Contabo account in ${c.file}; a tag must name one`);
-  if (h) return { tag, provider: 'hetzner' };
-  if (k) return { tag, provider: 'contabo' };
-  return undefined;
+  const found = (['hetzner', 'contabo', 'libvirt'] as const).filter((p) => Object.hasOwn(c[p], tag));
+  if (found.length > 1) throw new UserError(`the tag ${tag} names ${found.map((p) => NAMES[p]).join(' and ')} account in ${c.file}; a tag must name one`);
+  return found[0] ? { tag, provider: found[0] } : undefined;
 }
 
 // The environment one call runs with for that account, under the names the Terraform providers and the
@@ -122,6 +176,7 @@ export function credentials(c: Config, tag: string): Record<string, string> {
       CNTB_OAUTH2_PASS: k.password,
     };
   }
+  if (a?.provider === 'libvirt') return {}; // the Terraform root of a host only mints tailnet keys
   return { HCLOUD_TOKEN: a ? c.hetzner[tag]! : '' };
 }
 

@@ -10,7 +10,9 @@ import { step, type Run } from './command.ts';
 import { UserError } from './errors.ts';
 import { sleep } from './http.ts';
 import { updateKnownHosts } from './hostkeys.ts';
+import { account } from './config.ts';
 import { readMachine } from './inventory.ts';
+import { onHost, sshTo } from './libvirt.ts';
 import { actionRun, spawn } from './proc.ts';
 import { addr, remote, tssh } from './ssh.ts';
 
@@ -196,9 +198,32 @@ export function updateTailscale(run: Run, name: string): Promise<boolean> {
   return step(run.progress, `Update Tailscale on ${name}`, 'tailscale', () => remote(name, UPDATE_TAILSCALE, { progress: run.progress, env: run.env }));
 }
 
+// A disk a resize grew reaches the root filesystem at the next boot; growpart exits 1 when there is nothing
+// to grow. Here rather than through cloud-init, which a VM moved in by hand has disabled.
+const GROW_ROOT = `set -euo pipefail
+dev=$(findmnt -no SOURCE /)
+sudo growpart "/dev/$(lsblk -no PKNAME "$dev")" "$(cat "/sys/class/block/\${dev##*/}/partition")" >/dev/null || [ $? -eq 1 ]
+sudo resize2fs "$dev" >/dev/null 2>&1
+`;
+
+// What a VM on a libvirt host needs once it answers: its seed (a used tailnet key) off the host, its disk filled.
+// Neither failing makes the machine unusable, so each is a warning.
+async function settleOnHost(run: Run, name: string): Promise<void> {
+  const tag = readMachine(run.p.servers, name).account ?? '';
+  if (account(run.config, tag)?.provider !== 'libvirt') return;
+  const { progress, env } = run;
+  if (!(await step(progress, 'Remove the seed', 'seed', () => onHost(run, tag, 'eject', [name])))) {
+    progress.warn(`could not remove the seed of ${name} from ${tag}; it holds a used tailnet key: ssh ${sshTo(run.config, tag)} rm /var/lib/node-ctl/${name}.iso`);
+  }
+  if (!(await step(progress, 'Grow the root filesystem', 'grow', () => remote(name, GROW_ROOT, { progress, env })))) {
+    progress.warn(`could not grow the root filesystem of ${name} to its disk`);
+  }
+}
+
 // False when a step after the wait failed (it said why); a machine that never answers is an error.
 export async function waitReady(run: Run, name: string, since?: number): Promise<boolean> {
   await run.progress.withAction(`Wait for ${name}`, 'ready', () => waitLoop(run, name, since));
+  await settleOnHost(run, name);
   await updateSshConfig(run.p.servers, run.p.sshConfig, run.progress, run.env);
   await updateKnownHosts(run, name);
   return (await installGitKey(run, name)) && (await installAgentFiles(run, name)) && restoreFunnel(run, name);

@@ -8,6 +8,7 @@ import { refreshKnownHosts } from './hostkeys.ts';
 import { editMachine, exists, machineNames, readMachine } from './inventory.ts';
 import { ActionFailure } from './progress/progress.ts';
 import { installAgentFiles, installGitKey, updateFunnel, updateTailscale, waitReady } from './ready.ts';
+import { NO_VOLUME, noPorts } from './libvirt.ts';
 import { RESOURCES } from './resources.ts';
 import { remote, tailnetSuffix } from './ssh.ts';
 import { read, menu, type Ui } from './ui.ts';
@@ -39,10 +40,11 @@ export const ports = async (ctx: Ctx): Promise<void> => {
   const { p, config, progress, env } = setup(ctx);
   const [name, ...list] = await target(ctx, p.servers, 'ports', []);
   need('ports', name, '<name> [port ...]');
-  const { machine } = exists(config, p.servers, name!);
+  const { machine, account } = exists(config, p.servers, name!);
   // a bare call shows; closing everything is: node-ctl ports <name> 22
   if (!list.length) return void ctx.io.stdout.write((machine.open_ports ?? []).map((n) => `${n}\n`).join(''));
   const open = portList(list);
+  if (account.provider === 'libvirt') throw new UserError(noPorts(name!)); // a VM sits behind the host's NAT
   progress.plan('Write inventory', 'Apply Terraform');
   await progress.withAction('Write inventory', 'inventory', () => editMachine(p.servers, name!, (m) => (m.open_ports = open)));
   await applyTerraform(config, p, progress, env);
@@ -97,6 +99,7 @@ export const volume = async (ctx: Ctx): Promise<number | void> => {
   need('volume', size, '<name> <size GB>');
   const { machine, account } = exists(config, p.servers, name);
   if (account.provider === 'contabo') throw new UserError('volumes are Hetzner-only: Contabo has no block storage to attach (ADR-0018)');
+  if (account.provider === 'libvirt') throw new UserError(NO_VOLUME);
   if (!/^[1-9][0-9]*$/.test(size)) throw new UserError(`not a volume size in GB: ${size}`);
   if (machine.volume_size) throw new UserError(`${name} already has a volume (README: Growing a volume)`);
   const up = machine.state === 'running';

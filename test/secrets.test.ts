@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../src/cli.ts';
 import { loadConfig, resticEnv } from '../src/config.ts';
+import { onHost } from '../src/libvirt.ts';
 import { remote } from '../src/ssh.ts';
 import { tfAccount, tfInit } from '../src/terraform.ts';
 import { fakeBins, Sink } from './helpers.ts';
@@ -18,6 +19,7 @@ const SECRETS = {
   tailscale: 'tskey-client-SECRET',
   resticPassword: 'restic-SECRET-pw',
   s3: 's3-SECRET-key',
+  tailnetKey: 'tskey-auth-SECRET',
   gitKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nGIT-SECRET-KEY\n-----END OPENSSH PRIVATE KEY-----',
 };
 
@@ -31,6 +33,7 @@ test('no credential reaches a child argv or node-ctl.log, whatever the command h
     `hetzner: {main: ${SECRETS.hetzner}}
 contabo: {cb: {client_id: ci, client_secret: ${SECRETS.contaboSecret}, user: u@e, password: ${SECRETS.contaboPassword}}}
 tailscale: {client_id: i, client_secret: ${SECRETS.tailscale}}
+libvirt: {kv: {host: 100.64.0.9, types: {small: {vcpus: 2, ram_gb: 4, disk_gb: 40}}}}
 restic: {repository: "s3:test", password: ${SECRETS.resticPassword}, access_key_id: id, secret_access_key: ${SECRETS.s3}}
 ssh_public_key_file: ${home}/key.pub
 `,
@@ -49,6 +52,7 @@ ssh_public_key_file: ${home}/key.pub
           await tfInit(tf, 'hetzner');
           await tfAccount(tf, 'main', ['apply', '-auto-approve']);
           await tfAccount(tf, 'cb', ['apply', '-auto-approve']);
+          await onHost({ config, env: { PATH: bins.PATH }, progress }, 'kv', 'create', ['vm1', 2, 4, 40], `#cloud-config\nTS_AUTHKEY=${SECRETS.tailnetKey}\n`);
         });
         await progress.withAction('Snapshot /data of dev1', 'backup', async () => {
           await remote('dev1', `${exports}\nrestic backup /data`, { progress, env: { PATH: bins.PATH }, app: '/nonexistent' });

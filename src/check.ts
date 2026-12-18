@@ -7,6 +7,7 @@ import { accounts, loadConfig, resticEnv, type Config } from './config.ts';
 import { UserError } from './errors.ts';
 import { request } from './http.ts';
 import { machineNames, readMachine } from './inventory.ts';
+import { hostInfo, ram, round } from './libvirt.ts';
 import { paths } from './paths.ts';
 import { ActionFailure, type Progress } from './progress/progress.ts';
 import { spawn } from './proc.ts';
@@ -14,7 +15,7 @@ import { addr, ensureKey, tailscaleCli, tssh } from './ssh.ts';
 import * as tailscale from './tailscale.ts';
 
 type Env = Record<string, string | undefined>;
-export type Group = 'hetzner' | 'contabo' | 'tailscale' | 'restic';
+export type Group = 'hetzner' | 'contabo' | 'libvirt' | 'tailscale' | 'restic';
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // a failed call, then what it means: curl's error line came first, then the script's hint
@@ -93,6 +94,19 @@ export async function probeCredentials(progress: Progress, config: Config, env: 
       runs.push(progress.concurrent(`c4-${tag}`, `Contabo credentials (${tag})`, 'contabo', () => contaboAccount(env, a)));
     }
   }
+  if (wants('libvirt')) {
+    // ssh as its node-ctl user, then what a create needs there: cloud-localds, the seed directory, the pool, the
+    // base image, the network (scripts/libvirt.sh check)
+    for (const tag of Object.keys(config.libvirt).sort()) {
+      runs.push(
+        progress.concurrent(`c5-${tag}`, `libvirt host (${tag})`, 'libvirt', async () => {
+          const info = await hostInfo({ config, env }, tag, 'check');
+          const r = ram(info, config.libvirt[tag]!);
+          return `RAM ${round(r.room - r.held)}/${r.room}G free, pool ${info.freeGb}/${info.poolGb}G free`;
+        }),
+      );
+    }
+  }
   return (await Promise.all(runs)).every(Boolean);
 }
 
@@ -140,7 +154,7 @@ const readable = (f: string) => {
   }
 };
 
-const labels = (c: Config) => [...Object.keys(c.hetzner).sort().map((t) => `hetzner/${t}`), ...Object.keys(c.contabo).sort().map((t) => `contabo/${t}`)];
+const labels = (c: Config) => (['hetzner', 'contabo', 'libvirt'] as const).flatMap((p) => Object.keys(c[p]).sort().map((t) => `${p}/${t}`));
 
 // jq, yq, curl and node are no longer needed on the host: the binary reads YAML, edits JSON and calls
 // the APIs itself, and makes Contabo's request ids too (uuidgen).

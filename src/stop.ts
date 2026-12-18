@@ -1,18 +1,20 @@
 // stop, start and destroy: the commands where a machine's only copy is at stake. On Hetzner stop keeps the
 // root disk (/data included) as a snapshot in .image and deletes the VPS; start boots the next VPS from it
 // and keeps it, so a machine that has a snapshot is never without one. On Contabo an instance is a monthly
-// contract: stop and start are power actions and the disk stays where it is (ADR-0018).
+// contract, and on a libvirt host a VM keeps its thin LV: on both stop and start are power actions and the disk
+// stays where it is (ADR-0018, ADR-0026).
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { apply } from './apply.ts';
 import { canSchedule, scheduleStop, tillAt } from './autostop.ts';
 import { catoAfterStart } from './cato.ts';
-import { call, need, reach, setup, target, type Ctx, type Run } from './command.ts';
+import { call, need, reach, setup, step, target, type Ctx, type Run } from './command.ts';
 import * as contabo from './contabo.ts';
 import { freeTailnetName } from './create.ts';
 import { UserError } from './errors.ts';
 import { createImage, pruneImages, serverAction } from './hetzner.ts';
 import { editMachine, exists, machineNames, readMachine } from './inventory.ts';
+import { capacity, onHost, presetOf, readHost, type HostInfo } from './libvirt.ts';
 import { ActionFailure } from './progress/progress.ts';
 import { actionRun } from './proc.ts';
 import { waitReady } from './ready.ts';
@@ -24,7 +26,9 @@ import { confirm } from './ui.ts';
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const tagOf = (run: Run, name: string) => readMachine(run.p.servers, name).account ?? '';
 const token = (run: Run, name: string) => run.config.hetzner[tagOf(run, name)] ?? '';
-const onContabo = (run: Run, name: string) => exists(run.config, run.p.servers, name).account.provider === 'contabo';
+const providerOf = (run: Run, name: string) => exists(run.config, run.p.servers, name).account.provider;
+// The disk stays where it is: a stop is a power-off, a start a power-on, and the tailnet node stays.
+const powerCycled = (run: Run, name: string) => providerOf(run, name) !== 'hetzner';
 
 // An inventory write as a step of its own: a full disk or a broken entry fails it with the reason.
 export function writeInventory(run: Run, name: string, change: Parameters<typeof editMachine>[2]): Promise<boolean> {
@@ -53,6 +57,11 @@ export function leaveTailnet(run: Run, name: string): Promise<boolean> {
   });
 }
 
+// The domain, its thin LV and its seed, on its host.
+export function deleteVm(run: Run, name: string): Promise<boolean> {
+  return step(run.progress, 'Delete the VM', 'vm', () => onHost(run, tagOf(run, name), 'destroy', [name]));
+}
+
 // prune_images: nothing of a destroyed or archived machine stays billed.
 export async function deleteSnapshot(run: Run, name: string): Promise<void> {
   const { progress, env } = run;
@@ -61,7 +70,29 @@ export async function deleteSnapshot(run: Run, name: string): Promise<void> {
 }
 
 export function power(run: Run, name: string, on: boolean): Promise<boolean> {
-  return call(run.progress, on ? 'Power on' : 'Power off', 'power', () => contabo.power(run.env, run.config.contabo[tagOf(run, name)]!, name, on ? 'start' : 'stop'));
+  const title = on ? 'Power on' : 'Power off';
+  if (providerOf(run, name) === 'libvirt') return step(run.progress, title, 'power', () => onHost(run, tagOf(run, name), on ? 'start' : 'stop', [name]));
+  return call(run.progress, title, 'power', () => contabo.power(run.env, run.config.contabo[tagOf(run, name)]!, name, on ? 'start' : 'stop'));
+}
+
+// Whether the host has the RAM to boot these libvirt machines too, one after the other: refused with the reason,
+// before the first action. Machines elsewhere cost nothing here.
+// fresh: their VMs are built anew (a restore from the archive), so their disks need room in the pool too.
+export async function roomToStart(run: Run, names: string[], fresh = false): Promise<void> {
+  const infos = new Map<string, HostInfo>();
+  for (const name of names) {
+    const { machine, account } = exists(run.config, run.p.servers, name);
+    if (account.provider !== 'libvirt') continue;
+    let info = infos.get(account.tag);
+    if (!info) {
+      info = await readHost(run, account.tag);
+      infos.set(account.tag, info);
+    }
+    const preset = presetOf(run.config, account.tag, machine.type);
+    const refused = capacity(info, account.tag, run.config.libvirt[account.tag]!, name, preset, fresh ? preset.disk_gb : 0);
+    if (refused) throw new UserError(refused);
+    info.domains[name] = { state: 'running', ramGb: preset.ram_gb }; // the next one has this one to share with
+  }
 }
 
 // keep_image: the server off, its disk snapshotted, the image written to the inventory, and only then the
@@ -104,9 +135,9 @@ async function stopSteps(run: Run, name: string): Promise<boolean> {
     run.progress.warn(text(e));
     return false;
   }
-  if (onContabo(run, name)) {
-    // The instance stays (and stays billed): powered off, its node keeps its place in the tailnet and
-    // comes back with it. Nothing to log out of and nothing to snapshot (ADR-0018).
+  if (powerCycled(run, name)) {
+    // The instance (or the VM) stays, a Contabo one billed: powered off, its node keeps its place in the tailnet
+    // and comes back with it. Nothing to log out of and nothing to snapshot (ADR-0018, ADR-0026).
     if (!(await power(run, name, false))) return false;
   } else {
     await leaveTailnet(run, name); // while ssh still works: the snapshot then holds a tailscaled with no node
@@ -118,11 +149,11 @@ async function stopSteps(run: Run, name: string): Promise<boolean> {
 }
 
 const stopPlan = (run: Run, name: string, ...then: string[]) =>
-  onContabo(run, name) ? run.progress.plan('Power off', 'Write inventory', ...then) : run.progress.plan('Leave the tailnet', 'Snapshot the root disk', 'Write inventory', ...then);
+  powerCycled(run, name) ? run.progress.plan('Power off', 'Write inventory', ...then) : run.progress.plan('Leave the tailnet', 'Snapshot the root disk', 'Write inventory', ...then);
 
 // Why that machine is still running, in its provider's words.
 const stopFailed = (run: Run, name: string) =>
-  onContabo(run, name)
+  powerCycled(run, name)
     ? `could not power ${name} off; retry: node-ctl stop ${name}`
     : `could not snapshot the root disk of ${name}; it is powered off and nothing is lost, retry: node-ctl stop ${name}`;
 
@@ -189,7 +220,7 @@ export const stop = async (ctx: Ctx): Promise<number | void> => {
 async function startSteps(run: Run, name: string, type: string, till: number | undefined, ...then: string[]): Promise<string | undefined> {
   const { progress } = run;
   const steps = ['Write inventory', ...(till === undefined ? [] : ['Schedule the stop'])];
-  if (onContabo(run, name)) {
+  if (powerCycled(run, name)) {
     // Its instance was only powered off, so it still holds its tailnet node and its name with it. A
     // machine that was never applied is powered on by nobody: the API has nothing to find, which is why
     // this is a warning and the apply below creates it.
@@ -252,12 +283,14 @@ export const start = async (ctx: Ctx): Promise<number | void> => {
   // boots into is free to change here, as long as that type is sold in its location right now and its
   // disk holds the snapshot. Validated before the first action, not inside one.
   if (retype) {
+    if (account.provider === 'libvirt') throw new UserError(`--type is Hetzner-only: on a libvirt host, node-ctl resize ${name} <preset> while it is stopped`);
     if (account.provider === 'contabo') throw new UserError('--type is Hetzner-only: a Contabo upgrade changes the contract, not the machine (ADR-0018)');
     const choice = await chooseType(run, ctx.ui, name, 'start', type);
     if (choice.type === choice.current) retype = false; // nothing to change: it starts as what it already is
     else progress.info(`${name} starts as ${choice.type} instead of ${choice.current}`);
     type = choice.type;
   }
+  await roomToStart(run, [name]);
   const failure = await startSteps(run, name, retype ? type : '', till, 'Apply Terraform', `Wait for ${name}`);
   if (failure !== undefined) throw new UserError(failure);
   await apply(config, p, progress, env, `node-ctl apply ${name}`); // it finishes the start: wait_ready included
@@ -274,6 +307,7 @@ async function startMany(ctx: Ctx, run: Run, names: string[], till: number | und
     if (state === 'archived') throw new UserError(`${name} is archived; use: node-ctl restore ${name}`);
     if (state !== 'stopped') throw new UserError(`${name} is already running; if its start was cut short: node-ctl apply ${name}`);
   }
+  await roomToStart(run, names);
   progress.plan(...names.map((n) => `Start ${n}`), 'Apply Terraform', ...names.map((n) => `Wait for ${n}`));
   const started: string[] = [];
   const failed: string[] = [];
@@ -302,15 +336,23 @@ export const destroy = async (ctx: Ctx): Promise<number | void> => {
   if (!(await reach(run))) return 1;
   const name = need('destroy', args[0], '<name> [--yes]');
   const { machine, account } = exists(config, p.servers, name);
-  // Contabo keeps no snapshot, and deleting an instance there cancels a monthly contract (ADR-0018).
-  const snap = account.provider !== 'contabo';
-  let what = snap ? 'its disk and snapshot' : 'its disk; the Contabo contract is cancelled and billed to the end of the paid period';
+  // Contabo keeps no snapshot, and deleting an instance there cancels a monthly contract (ADR-0018). A VM on a
+  // libvirt host is deleted by node-ctl itself: no apply ever deletes one (ADR-0026).
+  const snap = account.provider === 'hetzner';
+  const vm = account.provider === 'libvirt';
+  let what = snap
+    ? 'its disk and snapshot'
+    : vm
+      ? `its VM and its disk on ${account.tag}`
+      : 'its disk; the Contabo contract is cancelled and billed to the end of the paid period';
   if (machine.volume_size) what += ' AND its volume';
   await confirm({ ...ctx.ui, yes: ctx.yes || args[1] === '--yes' }, `This deletes ${name}, ${what}.`, name);
   const up = machine.state === 'running';
-  progress.plan(...(up ? ['Leave the tailnet'] : []), ...(snap ? ['Delete the root disk snapshot'] : []), 'Write inventory', 'Apply Terraform', 'Free the tailnet name');
+  progress.plan(...(up ? ['Leave the tailnet'] : []), ...(snap ? ['Delete the root disk snapshot'] : []), ...(vm ? ['Delete the VM'] : []), 'Write inventory', 'Apply Terraform', 'Free the tailnet name');
   if (up) await leaveTailnet(run, name);
   if (snap) await deleteSnapshot(run, name);
+  // a VM that is still there keeps its inventory entry, so the same command finishes the job
+  if (vm && !(await deleteVm(run, name))) throw new UserError(`could not delete the VM of ${name} on ${account.tag}; retry: node-ctl destroy ${name}`);
   const removed = await progress.withAction('Write inventory', 'inventory', () => {
     try {
       rmSync(join(p.servers, `${name}.json`));
@@ -337,9 +379,12 @@ export const restart = async (ctx: Ctx): Promise<number | void> => {
   if (machine.state !== 'running') throw new UserError(`${name} is not running`);
   progress.plan('Restart', `Wait for ${name}`);
   const since = Date.now();
-  const rebooted = await call(progress, 'Restart', 'restart', () =>
-    account.provider === 'contabo' ? contabo.power(env, config.contabo[account.tag]!, name, 'restart') : serverAction(env, token(run, name), name, 'reboot'),
-  );
+  const rebooted =
+    account.provider === 'libvirt'
+      ? await step(progress, 'Restart', 'restart', () => onHost(run, account.tag, 'restart', [name]))
+      : await call(progress, 'Restart', 'restart', () =>
+          account.provider === 'contabo' ? contabo.power(env, config.contabo[account.tag]!, name, 'restart') : serverAction(env, token(run, name), name, 'reboot'),
+        );
   if (!rebooted) throw new UserError(`could not restart ${name}; retry: node-ctl restart ${name}`);
   if (!(await waitReady(run, name, since))) return 1;
   ctx.io.stdout.write(`ready: node-ctl ssh ${name}\n`);

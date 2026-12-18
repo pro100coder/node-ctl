@@ -8,6 +8,8 @@ need it again.
 Machines can also live on **Contabo**, on several accounts of either cloud. A Contabo instance is a
 monthly contract, so it is powered off rather than deleted by `stop`, and it has no volume and no
 resize; everything else — provisioning, the tailnet, ports, Funnel, backups — is the same machine.
+And they can live on a **libvirt host** of your own: a KVM VM per machine on a thin LV, behind the
+host's NAT, reached over the tailnet like any other (see [2c](#2c-a-libvirt-host-optional--libvirt)).
 
 > **node-ctl creates paid cloud resources on your accounts.** `create`, `start`, `resize`, `volume` and
 > every `terraform apply` it runs make servers, volumes, snapshots and firewalls that Hetzner bills by the
@@ -72,7 +74,7 @@ bun install --frozen-lockfile
 bun run build                 # dist/node-ctl, version "dev" (update needs --force to replace it)
 bun run check                 # unit tests, tsc, knip
 bats tests                    # the CLI suite against dist/node-ctl (bats-core, jq, yq, node; rebuilds when the sources changed)
-for root in terraform terraform/contabo; do
+for root in terraform terraform/contabo terraform/libvirt; do
   terraform -chdir=$root init -backend=false && terraform -chdir=$root test
 done
 ```
@@ -209,6 +211,41 @@ powers it on (the contract, the disk and the tailnet node stay, and Contabo keep
 `volume` and `resize` are refused. Ports need the firewall add-on on the contract, otherwise the
 apply fails with the API's error.
 
+### 2c. A libvirt host (optional) → `libvirt`
+
+A Linux machine with KVM, libvirt and LVM that node-ctl drives over ssh: each machine is a VM whose disk
+is a thin snapshot of a base image in a thin pool, on libvirt's `default` NAT network. Its tailnet key and
+cloud-config come from `terraform/libvirt/` (Tailscale only, no libvirt provider); `scripts/libvirt.sh`,
+piped over ssh, makes and changes the VM, and no apply ever deletes one. node-ctl does not prepare the
+host. Once, as root there (Ubuntu shown; `vg0` stands for your volume group):
+
+```sh
+apt install qemu-kvm libvirt-daemon-system cloud-image-utils
+useradd -m -s /bin/bash -G libvirt node-ctl          # then its ~/.ssh/authorized_keys: this computer's key
+echo 'node-ctl ALL=(root) NOPASSWD: /usr/sbin/lvcreate, /usr/sbin/lvextend, /usr/sbin/lvremove, /usr/sbin/lvs' \
+  > /etc/sudoers.d/node-ctl
+install -d -o node-ctl -g libvirt-qemu -m 750 /var/lib/node-ctl   # seed ISOs: a used tailnet key each, until the VM boots
+lvcreate -L 300G -T vg0/vms                          # the thin pool
+lvcreate -V 4G -T vg0/vms -n noble                   # the base image, from Ubuntu's cloud image
+curl -LO https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+qemu-img convert -O raw noble-server-cloudimg-amd64.img /dev/vg0/noble
+virsh net-autostart default && virsh net-start default
+```
+
+Then a `libvirt.<tag>` entry in `node-ctl.yaml` (`node-ctl.example.yaml` shows every key) with the presets
+the host offers, and `node-ctl check`, which logs in as that user and checks each of the above. Only the
+host's own LVs are safe from it by construction: the script touches an LV only when it is a thin volume of
+the pool and not the base, since sudo cannot narrow `lvremove` to one pool.
+
+What differs on a libvirt host: `--type` is a preset, there is no location and no volume, and
+`ports` refuses (the VM has no public address: publish with `expose`); `list` shows its NAT address as
+IPV4. `stop` shuts the VM down (hard after two minutes) and `start` boots it, its disk and tailnet node
+staying; `apply` starts the VM of a running machine that was shut off some other way (from inside, say) and
+creates one that is gone; `resize` shuts it down, sets vCPUs and memory, grows the disk (never shrinks it) and boots it.
+`create`, `start`, `restore` and `resize` refuse when the host's RAM minus `reserve_ram_gb` minus what
+its running VMs hold is less than the machine needs, or the thin pool has not the disk's room; vCPUs are
+not counted. `accounts` shows both figures.
+
 ### 3. Tailscale → `tailscale.client_id`, `tailscale.client_secret`
 
 Terraform issues a single-use, pre-authorised auth key per machine through an OAuth client, so no
@@ -294,7 +331,7 @@ node-ctl ssh dev1             # the home directory is /data/node-ctl-home
 | Command | Effect |
 |---|---|
 | `node-ctl init [step ...]` | Ask for missing or broken credentials with a hint where to get them, verify, write `node-ctl.yaml`, `terraform apply` so the ssh key is registered with every account; named steps are re-asked (`init hetzner` adds accounts or replaces a token) |
-| `node-ctl check` | Verify host tools, `node-ctl.yaml` and the credentials against every Hetzner and Contabo account, Tailscale and the restic bucket |
+| `node-ctl check` | Verify host tools, `node-ctl.yaml` and the credentials against every Hetzner and Contabo account and libvirt host, Tailscale and the restic bucket |
 | `node-ctl accounts [--json]` | The cloud accounts of `node-ctl.yaml` — their cloud, tag and how many machines each holds |
 | `node-ctl accounts add\|edit [hetzner\|contabo]` | Ask for one more account of that cloud (an existing tag replaces its credentials), verify it and `terraform apply`; the same dialogue as `init hetzner` / `init contabo` |
 | `node-ctl create <name> [--account tag] [--type cx23] [--location nbg1] [--size GB] [--ports 22,80]` | New machine; without options, also brings a stopped one back (options only shape a new machine). With several accounts it asks which one on a terminal (each with its provider), `--account` answers. On a terminal, and on Hetzner, it then shows the types a location will actually take right now (`server_types[].locations[].available`, the only field that predicts a create: a price does not, and neither does the `available` list of `/datacenters`), cheapest first and with those locations, and asks for the location too when several can take it; `--type` and `--location` answer, and off a terminal `defaults.type` and `defaults.location` stand. On a terminal it also asks whether to add a Hetzner Volume at `/mnt/volume`; `--size` answers (`0` = none), and off a terminal there is none |
@@ -365,7 +402,9 @@ The inventory is `~/.node-ctl/servers/<name>.json` (no secrets). `state` decides
 On Contabo the same states mean: `running` the instance is up, `stopped` it is powered off (the
 contract and the disk stay, and so does the bill), `archived` the contract is cancelled and `/data`
 is in restic. There is no disk snapshot there, so a stopped Contabo machine is not a rollback point:
-what `node-ctl backup` put in restic is the only copy.
+what `node-ctl backup` put in restic is the only copy. On a libvirt host it is the same with a VM: `stopped`
+is shut off with its disk, `archived` has neither. If the host could not delete the VM at `archive`,
+`restore` asks, deletes it and builds a new one.
 
 No file = no machine. `node-ctl list` refines `running` with what this host's Tailscale sees:
 `ready` when the machine is online in the tailnet (joining it is the last step of provisioning),
@@ -458,6 +497,7 @@ keys/                node-ctl_user_ed25519, the commit key installed on every ma
 node-ctl.log         every run (node-ctl.log.1 past 10 MB)
 terraform/           the Hetzner root, unpacked from the binary, with terraform.tfstate.d/<account>/ and .terraform/
 terraform/contabo/   the Contabo root, the same way
+terraform/libvirt/   the libvirt root (tailnet keys and cloud-configs only), the same way
 terraform/modules/   the shared cloud-init module (unpacked)
 scripts/             the scripts cloud-init runs on a machine (unpacked)
 skills/              the node-ctl-migrate skill (unpacked; init links it into ~/.claude/skills)
@@ -477,8 +517,10 @@ tests/               bats suite for the binary, with stubbed terraform/ssh/resti
 node-ctl.example.yaml  configuration template, embedded; init seeds node-ctl.yaml from it
 terraform/           Hetzner root: machines, volumes, firewalls, Tailscale keys, one workspace per account; tests/ with mocked providers
 terraform/contabo/   Contabo root: instances, firewalls, Tailscale keys, one workspace per account; its own tests/
+terraform/libvirt/   libvirt root: Tailscale keys and cloud-configs for a host's VMs, one workspace per host; its own tests/
 terraform/modules/cloud-init/  the cloud-config both roots render, so a machine is the same machine on either cloud
-scripts/             scripts that run on the machines: provision.sh, mount-volume.sh (cloud-init), load.sh (piped over ssh)
+scripts/             scripts that run on the machines: provision.sh, mount-volume.sh (cloud-init), load.sh (piped over ssh);
+                     libvirt.sh runs on a libvirt host (piped over ssh)
 skills/              the node-ctl-migrate Claude Code skill
 install.sh           the installer; .github/ holds CI and the release job
 ```

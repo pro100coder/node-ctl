@@ -5,12 +5,10 @@
 // means new lock files or modules, so a root is initialised again before its next command.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { account, credentials, tailscaleEnv, type Config } from './config.ts';
+import { account, credentials, tailscaleEnv, type Config, type Provider } from './config.ts';
 import type { Progress } from './progress/progress.ts';
 import { actionRun, spawn } from './proc.ts';
 import { unpack } from './resources.ts';
-
-type Provider = 'hetzner' | 'contabo';
 
 interface Tf {
   config: Config;
@@ -24,12 +22,12 @@ interface Tf {
 const unpacked = new Set<string>(); // homes this process has unpacked
 const stale = new Set<string>(); // roots whose .terraform no longer matches the lock file
 
-export const root = (home: string, provider: Provider) => join(home, provider === 'contabo' ? 'terraform/contabo' : 'terraform');
+export const root = (home: string, provider: Provider) => join(home, provider === 'hetzner' ? 'terraform' : `terraform/${provider}`);
 
 function prepare(home: string): void {
   if (unpacked.has(home)) return;
   unpacked.add(home);
-  if (unpack(home)) for (const p of ['hetzner', 'contabo'] as const) stale.add(root(home, p));
+  if (unpack(home)) for (const p of ['hetzner', 'contabo', 'libvirt'] as const) stale.add(root(home, p));
 }
 
 function publicKey(c: Config): string {

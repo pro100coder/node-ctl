@@ -18,6 +18,22 @@ hetzner: {}
 #    password: ""   # that API user's own password: "Send link" on that page mails a link to set it
 contabo: {}
 
+# libvirt hosts (optional): KVM machines of your own that node-ctl runs VMs on over ssh (README: "libvirt
+# host"). The tag names the host and must not collide with a cloud tag; every VM is a thin snapshot of
+# base in pool, behind the host's NAT (publish with node-ctl expose). types are the presets create and
+# resize offer; a machine's "type" names one. create, start and resize refuse what would leave less than
+# reserve_ram_gb of the host's RAM free, or what the thin pool has no room for.
+#libvirt:
+#  kvm1:
+#    host: kvm1               # ssh destination; the tag by default
+#    user: node-ctl          # the default
+#    pool: vg0/vms           # thin pool, the default
+#    base: vg0/noble         # base image, a thin LV in that pool; <vg>/noble by default
+#    reserve_ram_gb: 4       # the default
+#    types:
+#      small: { vcpus: 2, ram_gb: 4, disk_gb: 40 }
+#      big: { vcpus: 4, ram_gb: 8, disk_gb: 80 }
+
 # Tailscale OAuth client with scopes auth_keys (write) and devices:core (write), tag tag:dev
 tailscale:
   client_id: ""
