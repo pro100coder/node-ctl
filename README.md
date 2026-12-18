@@ -240,7 +240,8 @@ the pool and not the base, since sudo cannot narrow `lvremove` to one pool.
 What differs on a libvirt host: `--type` is a preset, there is no location and no volume, and
 `ports` refuses (the VM has no public address: publish with `expose`); `list` shows its NAT address as
 IPV4. `stop` shuts the VM down (hard after two minutes) and `start` boots it, its disk and tailnet node
-staying; `resize` shuts it down, sets vCPUs and memory, grows the disk (never shrinks it) and boots it.
+staying; `apply` starts the VM of a running machine that was shut off some other way (from inside, say) and
+creates one that is gone; `resize` shuts it down, sets vCPUs and memory, grows the disk (never shrinks it) and boots it.
 `create`, `start`, `restore` and `resize` refuse when the host's RAM minus `reserve_ram_gb` minus what
 its running VMs hold is less than the machine needs, or the thin pool has not the disk's room; vCPUs are
 not counted. `accounts` shows both figures.
@@ -402,7 +403,8 @@ On Contabo the same states mean: `running` the instance is up, `stopped` it is p
 contract and the disk stay, and so does the bill), `archived` the contract is cancelled and `/data`
 is in restic. There is no disk snapshot there, so a stopped Contabo machine is not a rollback point:
 what `node-ctl backup` put in restic is the only copy. On a libvirt host it is the same with a VM: `stopped`
-is shut off with its disk, `archived` has neither.
+is shut off with its disk, `archived` has neither. If the host could not delete the VM at `archive`,
+`restore` asks, deletes it and builds a new one.
 
 No file = no machine. `node-ctl list` refines `running` with what this host's Tailscale sees:
 `ready` when the machine is online in the tailnet (joining it is the last step of provisioning),

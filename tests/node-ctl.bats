@@ -3024,3 +3024,92 @@ libvirt  kvm1     1         RAM 56/60G, pool 255/340G" ]
   [[ $output == *"terraform apply failed"* ]] || false
   ! grep -q "cloud-init status --wait" "$STUB_LOG" || false # no wait for a VM that is not there
 }
+
+@test "apply boots a libvirt machine that is shut off though the inventory has it running, and does not build it again" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  echo "shut_off 4194304" > "$BATS_TEST_TMPDIR/hv/vm1" # its guest powered itself off
+  : > "$STUB_LOG"
+  run "$RAE" start vm1
+  [ "$status" -eq 1 ]
+  [[ $output == *"node-ctl apply vm1"* ]] || false
+  run "$RAE" apply vm1 # what start says to do
+  [ "$status" -eq 0 ]
+  [ "$(hv_state vm1)" = running ]
+  ! hv_op create || false
+  ! grep -q -- "-replace=" "$STUB_LOG" || false # it keeps its tailnet node: no new key
+  [ "$(line_of 'noble start vm1')" -lt "$(line_of 'cloud-init status --wait')" ]
+}
+
+@test "a libvirt machine that does not power on after a resize is brought back by the command resize names" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  STUB_HV_FAIL=start run "$RAE" resize vm1 big
+  [ "$status" -eq 1 ]
+  [[ $output == *"vm1 is big now but did not power on; retry: node-ctl apply vm1"* ]] || false
+  [ "$(hv_state vm1)" = shut_off ]
+  run "$RAE" apply vm1
+  [ "$status" -eq 0 ]
+  [ "$(hv_state vm1)" = running ]
+}
+
+@test "restore of a libvirt machine whose archive left its VM behind deletes that VM once confirmed, then builds a new one" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  STUB_HV_FAIL=destroy run "$RAE" archive vm1
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 .state)" = archived ]
+  [ "$(hv_state vm1)" = running ]
+  : > "$STUB_LOG"
+  run "$RAE" restore vm1 # it may hold writes younger than the archive: never deleted unasked
+  [ "$status" -eq 1 ]
+  [[ $output == *"pass --yes"* ]] || false
+  ! hv_op destroy || false
+  STUB_HV_FAIL=destroy run "$RAE" restore vm1 --yes
+  [ "$status" -eq 1 ]
+  [ "$(inv vm1 .state)" = archived ] # the same command tries again
+  : > "$STUB_LOG"
+  run "$RAE" restore vm1 --yes
+  [ "$status" -eq 0 ]
+  [ "$(inv vm1 .state)" = running ]
+  [ "$(line_of 'noble destroy vm1')" -lt "$(line_of 'noble create vm1 2 4 40')" ]
+  [ "$(line_of 'noble create vm1 2 4 40')" -lt "$(line_of 'restic restore')" ]
+}
+
+@test "every command that goes to a libvirt host has the ssh key in the agent first" {
+  libvirt
+  types
+  echo PRIVATE > "${SSH_PUBLIC_KEY_FILE%.pub}"
+  "$RAE" create dev1 --account main
+  "$RAE" create vm1 --account kvm1 --type small
+  local cmd
+  for cmd in "resize vm1 big" "apply" "ports dev1 80" "resize dev1 ccx13"; do # the last two apply every account, the host's too
+    : > "$STUB_LOG"
+    # shellcheck disable=SC2086 # the command's words
+    run "$RAE" $cmd
+    echo "$cmd: $output"
+    [ "$status" -eq 0 ]
+    hv_op info >/dev/null
+    [[ $(grep -E "^ssh-add: .*/key$|^ssh: .* node-ctl@" "$STUB_LOG" | sed -n 1p) == "ssh-add: "* ]] || false
+  done
+  config # no libvirt host: ports asks for no key, as before
+  rm "$SERVERS_DIR/vm1.json"; : > "$STUB_LOG"
+  run "$RAE" ports dev1 443
+  [ "$status" -eq 0 ]
+  ! grep -q "^ssh-add: " "$STUB_LOG" || false
+}
+
+@test "a missing VM whose preset is gone from the config fails the apply before that host's Terraform; a VM that is there needs none" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  libvirt 'del(.libvirt.kvm1.types.small)'
+  run "$RAE" apply
+  [ "$status" -eq 0 ]
+  rm "$BATS_TEST_TMPDIR/hv/vm1"; : > "$STUB_LOG"
+  run "$RAE" apply
+  [ "$status" -eq 1 ]
+  said "no preset 'small' in libvirt.kvm1.types"
+  [[ $output == *"fix the cause, then: node-ctl apply"* ]] || false
+  ! grep -q "terraform: -chdir=terraform/libvirt apply" "$STUB_LOG" || false
+  ! hv_op create || false
+}

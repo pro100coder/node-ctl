@@ -69,6 +69,7 @@ export async function ensureKey(progress: Progress, publicKeyFile: string, env: 
     progress.warn('no ssh-agent running; start one with: eval $(ssh-agent)');
     return true;
   }
+  progress.suspend(); // ssh-add asks on the terminal itself, where an apply may have its live region by now
   progress.info(`loading ${key} into ssh-agent (asked once; macOS keeps the passphrase in Keychain)`);
   const argv = platform === 'darwin' ? ['ssh-add', '--apple-use-keychain', key] : ['ssh-add', key];
   return (await spawn(argv, { env, stdin: 'inherit', inherit: true })).status === 0;

@@ -315,7 +315,8 @@ its disk are deleted). node-ctl restore brings it back.
 
 Start the machine if it is not running (an archived one is created again), then restore /data from
 restic: the latest snapshot tagged with the name, or the snapshot id given. On a running machine
-it overlays /data and asks first.
+it overlays /data and asks first. It also asks before it deletes a VM that archive could not delete
+from its libvirt host.
 
 Options:
   --yes      do not ask
@@ -340,7 +341,8 @@ terraform apply for the whole inventory, once per account, and rewrite ~/.ssh/co
 For after editing servers/<name>.json by hand. Then the named machines (every running one without a
 name) get this computer's agent setup again, as create and start give it: CLAUDE.md, AGENTS.md, the
 skills and the MCP servers. A named machine is also waited for, as start does, so apply <name> finishes a start
-whose apply was cut short. Last, each of them updates Tailscale (tailscale update), which may restart
+whose apply was cut short. On a libvirt host a running machine's VM that is missing is created and one that is
+shut off is started. Last, each of them updates Tailscale (tailscale update), which may restart
 tailscaled; a machine that fails it is a warning. Terraform always applies the whole inventory.
 
 Examples:

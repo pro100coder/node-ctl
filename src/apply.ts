@@ -4,13 +4,13 @@
 // (machine.ts) adds the machine sync.
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { accounts, account, type Config } from './config.ts';
+import { accounts, account, type Config, type Preset } from './config.ts';
 import * as contabo from './contabo.ts';
 import { UserError } from './errors.ts';
 import { editMachine, ensureAccounts, machineNames, readMachine } from './inventory.ts';
 import { hostInfo, onHost, presetOf } from './libvirt.ts';
 import { ActionFailure, type Progress } from './progress/progress.ts';
-import { addr } from './ssh.ts';
+import { addr, ensureKey } from './ssh.ts';
 import { tfAccount, tfInit } from './terraform.ts';
 
 type Env = Record<string, string | undefined>;
@@ -59,28 +59,53 @@ async function contaboInstancesFirst(config: Config, at: Where, progress: Progre
   }
 }
 
-// Terraform has minted the keys and rendered the cloud-configs; a running machine whose VM the host does not
-// have yet (a create, a restore, a start of a VM lost by hand) gets one from it. A key is single-use, so a VM
-// made again gets its key replaced first. Nothing is ever deleted here: destroy and archive do that, and a VM
-// the inventory does not name stays the host's own (ADR-0026).
-async function libvirtMachines(config: Config, at: Where, progress: Progress, env: Env, tag: string): Promise<void> {
-  const wanted = machineNames(at.servers).filter((name) => {
-    const m = readMachine(at.servers, name);
-    return m.account === tag && m.state === 'running';
+const runningOn = (config: Config, servers: string, tags = Object.keys(config.libvirt)) =>
+  machineNames(servers).filter((name) => {
+    const m = readMachine(servers, name);
+    return m.state === 'running' && tags.includes(m.account ?? '');
   });
-  if (!wanted.length) return;
-  let missing: string[] = [];
+
+// An apply goes over ssh to every libvirt host with a running machine, whichever command runs it: the key is in
+// the agent before the first step, while ssh-add can still ask for its passphrase. False when it did not load.
+export async function hostKey(config: Config, servers: string, progress: Progress, env: Env): Promise<boolean> {
+  if (!runningOn(config, servers).length) return true;
+  return ensureKey(progress, config.sshPublicKeyFile, env);
+}
+
+interface Vms {
+  missing: Map<string, Preset>;
+  off: string[];
+}
+
+// What the host lacks of its running machines: a VM (a create, a restore, one lost by hand), or only its power
+// (its guest shut itself down, a start cut short). Read before that host's Terraform, so a missing VM whose preset
+// is gone from the config mints no key.
+async function readVms(config: Config, at: Where, progress: Progress, env: Env, tag: string): Promise<Vms> {
+  const vms: Vms = { missing: new Map(), off: [] };
+  const wanted = runningOn(config, at.servers, [tag]);
+  if (!wanted.length) return vms;
   await step(progress, `Read ${tag}`, 'host', async () => {
     try {
       const { domains } = await hostInfo({ config, env }, tag);
-      missing = wanted.filter((name) => !domains[name]);
+      for (const name of wanted) {
+        if (!domains[name]) vms.missing.set(name, presetOf(config, tag, readMachine(at.servers, name).type));
+        else if (domains[name].state === 'shut_off') vms.off.push(name);
+      }
       return { status: 0 };
     } catch (e) {
       progress.log(e instanceof Error ? e.message : String(e), 'stderr');
       return { status: 1 };
     }
   });
-  if (!missing.length) return;
+  return vms;
+}
+
+// Terraform has minted the keys and rendered the cloud-configs; a missing VM is made from them, one that is off
+// is started. A key is single-use, so a VM made again gets its key replaced first. Nothing is ever deleted here:
+// destroy, archive and restore do that, and a VM the inventory does not name stays the host's own (ADR-0026).
+async function libvirtMachines(config: Config, at: Where, progress: Progress, env: Env, tag: string, { missing, off }: Vms): Promise<void> {
+  for (const name of off) await step(progress, `Start the ${name} VM`, 'vm', () => onHost({ config, env, progress }, tag, 'start', [name]));
+  if (!missing.size) return;
   const tf = { config, home: at.home, servers: at.servers, progress, env };
   // the cloud-config holds a tailnet key: captured, never a log line
   const outputs = async () => {
@@ -91,7 +116,7 @@ async function libvirtMachines(config: Config, at: Where, progress: Progress, en
   };
   const first = await outputs();
   let data = first.data;
-  const again = missing.filter((name) => first.spent.includes(name));
+  const again = [...missing.keys()].filter((name) => first.spent.includes(name));
   if (again.length) {
     const replace = again.map((name) => `-replace=tailscale_tailnet_key.dev["${name}"]`);
     await step(progress, `terraform apply (${tag}, new keys)`, 'apply', () =>
@@ -99,9 +124,8 @@ async function libvirtMachines(config: Config, at: Where, progress: Progress, en
     );
     ({ data } = await outputs());
   }
-  for (const name of missing) {
+  for (const [name, p] of missing) {
     await step(progress, `Create the ${name} VM`, 'vm', async () => {
-      const p = presetOf(config, tag, readMachine(at.servers, name).type);
       if (!data[name]) {
         progress.log(`terraform output has no cloud-config for ${name}`, 'stderr');
         return { status: 1 };
@@ -120,8 +144,9 @@ export async function doApply(config: Config, at: Where, progress: Progress, env
   for (const tag of accounts(config)) {
     const provider = account(config, tag)?.provider;
     if (provider === 'contabo') await contaboInstancesFirst(config, at, progress, env, tag);
+    const vms = provider === 'libvirt' ? await readVms(config, at, progress, env, tag) : undefined;
     await step(progress, `terraform apply (${tag})`, 'apply', () => tfAccount(tf, tag, ['apply', '-input=false', '-no-color', '-auto-approve']));
-    if (provider === 'libvirt') await libvirtMachines(config, at, progress, env, tag);
+    if (vms) await libvirtMachines(config, at, progress, env, tag, vms);
   }
 }
 
@@ -149,6 +174,7 @@ export async function updateSshConfig(servers: string, file: string, progress: P
 
 export async function apply(config: Config, at: Where, progress: Progress, env: Env, retry = 'node-ctl apply'): Promise<void> {
   ensureAccounts(config, at.servers); // a machine of an unknown account is in no workspace, and no apply would ever see it
+  await hostKey(config, at.servers, progress, env); // not loaded: the host's own step fails and says so
   if (!(await progress.withAction('Apply Terraform', 'apply', () => doApply(config, at, progress, env)))) {
     throw new UserError(`terraform apply failed: the inventory is updated, the infrastructure is not; fix the cause, then: ${retry}`);
   }

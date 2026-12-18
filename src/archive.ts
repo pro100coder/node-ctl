@@ -8,6 +8,7 @@ import { freeTailnetName } from './create.ts';
 import { resticEnv, type Config } from './config.ts';
 import { UserError } from './errors.ts';
 import { exists } from './inventory.ts';
+import { readHost } from './libvirt.ts';
 import { ActionFailure } from './progress/progress.ts';
 import { waitReady } from './ready.ts';
 import { remote } from './ssh.ts';
@@ -104,7 +105,7 @@ export const archive = async (ctx: Ctx): Promise<number | void> => {
   });
   if (!wrote) return 1;
   // archived already: restic holds it, so a VM left behind is only space, not a machine to keep in the inventory
-  if (vm && !(await deleteVm(run, name))) run.progress.warn(`could not delete the VM of ${name} on ${m.account.tag}; ssh there: virsh destroy ${name}; virsh undefine ${name}; sudo lvremove <vg>/${name}`);
+  if (vm && !(await deleteVm(run, name))) run.progress.warn(`could not delete the VM of ${name} on ${m.account.tag}; ssh there: virsh destroy ${name}; virsh undefine ${name}; sudo lvremove <vg>/${name} (or node-ctl restore ${name}, which deletes it first)`);
   await apply(run.config, run.p, run.progress, run.env);
 };
 
@@ -124,13 +125,18 @@ export const restore = async (ctx: Ctx): Promise<number | void> => {
   requireRestic(config);
   const start = machine.state !== 'running';
   if (start) await roomToStart(run, [name], machine.state === 'archived');
+  // An archive that could not delete its VM left it off the tailnet, where no restore would reach it. It ran on
+  // after the backup, so what it wrote since is only there: deleted when the user says so.
+  const left = account.provider === 'libvirt' && machine.state === 'archived' && !!(await readHost(run, account.tag)).domains[name];
+  if (left) await confirm({ ...ctx.ui, yes }, `${account.tag} still has the VM of ${name} its archive could not delete. This deletes that VM and its disk.`, name);
   if (!start) await confirm({ ...ctx.ui, yes }, `This overlays snapshot ${snapshot} onto /data of the running machine ${name}.`, name);
   const selector = snapshot === 'latest' ? `latest --tag ${name}` : snapshot;
-  // A stopped Contabo instance or libvirt VM is powered off, and no apply would ever start it again (ADR-0018).
+  // A stopped Contabo instance or libvirt VM is only powered off: it is started, not created (ADR-0018, ADR-0026).
   const powerOn = start && account.provider !== 'hetzner' && !(account.provider === 'libvirt' && machine.state === 'archived'); // archive deleted that VM
   // Any other start is a new machine joining the tailnet, and a stale node holding the name would make it <name>-1.
   const fresh = start && (account.provider === 'hetzner' || machine.state === 'archived');
-  progress.plan(...(powerOn ? ['Power on'] : []), ...(fresh ? ['Free the tailnet name'] : []), ...(start ? ['Write inventory', 'Apply Terraform'] : []), `Wait for ${name}`, `Restore /data of ${name}`);
+  progress.plan(...(left ? ['Delete the VM'] : []), ...(powerOn ? ['Power on'] : []), ...(fresh ? ['Free the tailnet name'] : []), ...(start ? ['Write inventory', 'Apply Terraform'] : []), `Wait for ${name}`, `Restore /data of ${name}`);
+  if (left && !(await deleteVm(run, name))) throw new UserError(`could not delete the VM of ${name} on ${account.tag}; retry: node-ctl restore ${name}`);
   if (powerOn && !(await power(run, name, true))) progress.warn(`could not power ${name} on; the apply below creates it if it does not exist yet`);
   if (fresh && !(await freeTailnetName(run, name))) throw new UserError(`could not confirm ${name} is free on the tailnet; fix Tailscale API access, then retry`);
   if (start) {
