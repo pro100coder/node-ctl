@@ -106,7 +106,7 @@ export async function spawn(argv: string[], opts: SpawnOptions = {}): Promise<Re
 }
 
 // json_str dropped carriage returns and ESC from a message: a progress bar's \r or a colour code is no text.
-const clean = (line: string) => line.replace(/[\r\x1b]/g, '');
+export const clean = (line: string) => line.replace(/[\r\x1b]/g, '');
 
 export function actionRun(progress: Progress, argv: string[], opts: Omit<SpawnOptions, 'onLine' | 'inherit'> = {}): Promise<Result> {
   return spawn(argv, { ...opts, onLine: (line, stream) => progress.log(clean(line), stream) });

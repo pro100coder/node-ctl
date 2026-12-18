@@ -47,7 +47,7 @@ export const ports = async (ctx: Ctx): Promise<void> => {
   if (account.provider === 'libvirt') throw new UserError(noPorts(name!)); // a VM sits behind the host's NAT
   progress.plan('Write inventory', 'Apply Terraform');
   await progress.withAction('Write inventory', 'inventory', () => editMachine(p.servers, name!, (m) => (m.open_ports = open)));
-  await applyTerraform(config, p, progress, env);
+  await applyTerraform(config, p, progress, env, [account.tag]);
 };
 
 // Tailscale Funnel publishes a port of the machine on the internet as https://<name>.<tailnet>.ts.net<path>.
@@ -105,7 +105,7 @@ export const volume = async (ctx: Ctx): Promise<number | void> => {
   const up = machine.state === 'running';
   progress.plan('Write inventory', 'Apply Terraform', ...(up ? ['Mount the volume'] : []));
   await progress.withAction('Write inventory', 'inventory', () => editMachine(p.servers, name, (m) => (m.volume_size = Number(size))));
-  await applyTerraform(config, p, progress, env);
+  await applyTerraform(config, p, progress, env, [account.tag]);
   // a stopped machine mounts it at the next start (provision.sh)
   if (up && !(await step(progress, 'Mount the volume', 'volume', () => remote(name, RESOURCES['scripts/mount-volume.sh']!, { progress, env })))) return 1;
   ctx.io.stdout.write(`${name}: ${size}G at /mnt/volume\n`);
@@ -148,7 +148,7 @@ export const apply = async (ctx: Ctx): Promise<number | void> => {
     if (!running(p.servers, name)) throw new UserError(`${name} is not running`);
   }
   const names = ctx.args.length ? ctx.args : machineNames(p.servers).filter((n) => running(p.servers, n));
-  await applyTerraform(config, p, progress, env);
+  await applyTerraform(config, p, progress, env, ctx.args.length ? ctx.args.map((n) => exists(config, p.servers, n).account.tag) : undefined);
   if (names.length && !(await reach(run))) return 1; // applied by now: no tailnet only stops the sync
   if (ctx.args.length) {
     for (const name of names) if (!(await waitReady(run, name))) return 1;

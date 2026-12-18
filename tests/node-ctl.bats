@@ -1012,19 +1012,20 @@ types() {
   [ "$status" -eq 0 ]
   [ "$(inv dev1 '.funnel["/"]')" = 8080 ]
   grep -q 'node-ctl-user@dev1 sudo bash -s' "$STUB_LOG"
-  [ "$(line_of 'tailscale funnel reset')" -lt "$(line_of 'tailscale funnel --bg --set-path / 8080')" ]
+  [ "$(line_of 'tailscale funnel --https=443 off')" -lt "$(line_of 'tailscale funnel --bg --set-path / 8080')" ]
+  ! grep -q -F 'funnel reset' "$STUB_LOG" || false # it would take every other serve port of the machine along
   [[ $output == *"https://dev1.tailtest.ts.net/ -> 8080"* ]] || false # the stub daemon knows the tailnet suffix
   : > "$STUB_LOG"
   STUB_TAILSCALE_IP=100.64.0.7 run "$RAE" expose dev1 3000 /api
   [ "$status" -eq 0 ]
   [ "$(inv dev1 -c .funnel)" = '{"/":8080,"/api":3000}' ]
   [[ $output == *"https://dev1.tailtest.ts.net/api -> 3000"* ]] || false
-  grep -q -F 'tailscale funnel --bg --set-path / 8080' "$STUB_LOG"   # every entry again: reset wiped the machine's copy
+  grep -q -F 'tailscale funnel --bg --set-path / 8080' "$STUB_LOG"   # every entry again: 443 was cleared first
   grep -q -F 'tailscale funnel --bg --set-path /api 3000' "$STUB_LOG"
   : > "$STUB_LOG"
   "$RAE" expose dev1 --rm /
   [ "$(inv dev1 -c .funnel)" = '{"/api":3000}' ]
-  grep -q -F 'tailscale funnel reset' "$STUB_LOG"
+  grep -q -F 'tailscale funnel --https=443 off' "$STUB_LOG"
   ! grep -q -F 'set-path / 8080' "$STUB_LOG" || false
 }
 
@@ -1063,7 +1064,7 @@ types() {
   run "$RAE" start dev1
   [ "$status" -eq 0 ]
   [ "$(line_of 'cloud-init status --wait')" -lt "$(line_of 'tailscale funnel --bg --set-path / 8080')" ]
-  grep -q -F 'tailscale funnel reset' "$STUB_LOG"
+  grep -q -F 'tailscale funnel --https=443 off' "$STUB_LOG"
 }
 
 @test "a machine that publishes nothing gets no Funnel call on start" {
@@ -3112,4 +3113,72 @@ libvirt  kvm1     1         RAM 56/60G, pool 255/340G" ]
   [[ $output == *"fix the cause, then: node-ctl apply"* ]] || false
   ! grep -q "terraform: -chdir=terraform/libvirt apply" "$STUB_LOG" || false
   ! hv_op create || false
+}
+
+@test "a libvirt host that does not answer is a warning for a command about a machine elsewhere, which runs to its end" {
+  libvirt
+  types
+  "$RAE" create vm1 --account kvm1 --type small
+  export STUB_HV_FAIL=info # ssh to the host fails
+  : > "$STUB_LOG"
+  run "$RAE" create dev1 --account main
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ $output == *"ready: node-ctl ssh dev1"* ]] || false
+  said "kvm1 was skipped"
+  ! grep -q "terraform: -chdir=terraform/libvirt apply" "$STUB_LOG" || false # nothing of that host is touched unread
+  local cmd
+  for cmd in "ports dev1 80" "resize dev1 ccx13" "apply dev1" "stop dev1" "start dev1" "archive dev1" "restore dev1 --yes" "destroy dev1 --yes"; do
+    # shellcheck disable=SC2086 # the command's words
+    run "$RAE" $cmd
+    echo "$cmd: $output"
+    [ "$status" -eq 0 ]
+  done
+  [ ! -e "$SERVERS_DIR/dev1.json" ]
+}
+
+@test "a resize on Hetzner keeps the new type in the inventory while a libvirt host is down" {
+  libvirt
+  types
+  "$RAE" create vm1 --account kvm1 --type small
+  "$RAE" create dev1 --account main
+  STUB_HV_FAIL=info run "$RAE" resize dev1 ccx13
+  [ "$status" -eq 0 ]
+  [ "$(inv dev1 .type)" = ccx13 ] # Terraform has changed the server by then
+}
+
+@test "a libvirt host that does not answer still fails its own machines and an apply of the whole inventory" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  "$RAE" create dev1 --account main
+  export STUB_HV_FAIL=info
+  local cmd
+  for cmd in "apply" "apply vm1" "apply dev1 vm1"; do
+    # shellcheck disable=SC2086 # the command's words
+    run "$RAE" $cmd
+    echo "$cmd: $output"
+    [ "$status" -eq 1 ]
+    [[ $output == *"terraform apply failed"* ]] || false
+  done
+}
+
+@test "stop --all with a libvirt host down stops the others and names the machine it could not" {
+  libvirt
+  "$RAE" create vm1 --account kvm1 --type small
+  "$RAE" create dev1 --account main
+  STUB_HV_FAIL='info|stop' run "$RAE" stop --all
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [ "$(inv dev1 .state)" = stopped ]
+  [ "$(inv vm1 .state)" = running ]
+  [[ $output == *"could not stop: vm1; "* ]] || false
+}
+
+@test "the comment lines ssh-keyscan prints do not pile up in known_hosts" {
+  export STUB_KEYSCAN_BANNER=1
+  "$RAE" create dev1
+  run "$RAE" hostkeys dev1
+  [ "$status" -eq 0 ]
+  grep -qx "dev1 ssh-ed25519 AAAAhostkey-dev1" "$SSH_DIR/known_hosts"
+  ! grep -q "^#" "$SSH_DIR/known_hosts" || false
 }

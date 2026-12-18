@@ -170,7 +170,7 @@ export const resize = async (ctx: Ctx): Promise<number | void> => {
   await write(type, grow !== true);
   // Terraform stops the machine before it changes the type, and a type Hetzner cannot place
   // (resource_unavailable: sold out in that location) leaves it stopped for good. Put the type back and boot it.
-  if (!(await progress.withAction('Apply Terraform', 'apply', () => doApply(config, p, progress, env)))) {
+  if (!(await progress.withAction('Apply Terraform', 'apply', () => doApply(config, p, progress, env, [account.tag])))) {
     await write(current);
     if (!(await call(progress, `Power ${name} on again`, 'poweron', () => serverAction(env, token(run, account.tag), name!, 'poweron')))) {
       progress.warn(`could not power ${name} on; do it in the Hetzner console`);

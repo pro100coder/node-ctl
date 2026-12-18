@@ -106,7 +106,7 @@ export const archive = async (ctx: Ctx): Promise<number | void> => {
   if (!wrote) return 1;
   // archived already: restic holds it, so a VM left behind is only space, not a machine to keep in the inventory
   if (vm && !(await deleteVm(run, name))) run.progress.warn(`could not delete the VM of ${name} on ${m.account.tag}; ssh there: virsh destroy ${name}; virsh undefine ${name}; sudo lvremove <vg>/${name} (or node-ctl restore ${name}, which deletes it first)`);
-  await apply(run.config, run.p, run.progress, run.env);
+  await apply(run.config, run.p, run.progress, run.env, [m.account.tag]);
 };
 
 export const restore = async (ctx: Ctx): Promise<number | void> => {
@@ -147,7 +147,7 @@ export const restore = async (ctx: Ctx): Promise<number | void> => {
       m.started = Math.floor(Date.now() / 1000);
     });
     if (!wrote) return 1;
-    await apply(config, p, progress, env);
+    await apply(config, p, progress, env, [account.tag]);
   }
   if (!(await waitReady(run, name))) return 1;
   const status = await remoteStep(run, `Restore /data of ${name}`, 'restore', name, restoreScript(config, selector));

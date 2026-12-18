@@ -1,6 +1,10 @@
 // What node-ctl reads from a libvirt host, and the capacity rule create, start and resize refuse by.
 import { expect, test } from 'bun:test';
-import { capacity, parseInfo } from '../src/libvirt.ts';
+import { loadConfig } from '../src/config.ts';
+import { capacity, onHost, parseInfo } from '../src/libvirt.ts';
+import { Progress } from '../src/progress/progress.ts';
+import { JsonRenderer } from '../src/progress/render/json.ts';
+import { fakeBins, Sink } from './helpers.ts';
 
 const GiB = 1048576; // KiB
 
@@ -47,4 +51,14 @@ test('a disk that would need more than the thin pool has free is refused; exactl
 
 test('an answer without the RAM or pool lines is no answer, not a host with nothing free', () => {
   expect(() => parseInfo('domain a running 1 -\n')).toThrow('the host answered no RAM and thin pool figures');
+});
+
+test("a host's output reaches the log without carriage returns and escape codes, as every other child's does", async () => {
+  const { PATH } = fakeBins({ ssh: "cat >/dev/null; printf '\\033[1mdone\\r\\n'" });
+  const out = new Sink();
+  const progress = new Progress(() => [new JsonRenderer(out)], new Sink());
+  const config = { ...loadConfig('/nonexistent/node-ctl.yaml', {}), libvirt: { kvm1: host } };
+  await progress.withAction('Stop', 'power', () => onHost({ config, env: { PATH }, progress }, 'kvm1', 'stop', ['vm1']));
+  const messages = out.lines().map((l) => JSON.parse(l) as { event_type: string; message?: string });
+  expect(messages.filter((e) => e.message?.includes('done')).map((e) => e.message)).toEqual(['[1mdone']);
 });

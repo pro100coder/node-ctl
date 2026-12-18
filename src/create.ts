@@ -181,7 +181,7 @@ export const create = async (ctx: Ctx): Promise<number | void> => {
     });
     progress.log(`${file}: ${type}${vm ? '' : ` ${location}`} ports ${open.join(',')}${gb ? ` volume ${gb}G` : ''}, account ${tag}`);
   });
-  await apply(config, p, progress, run.env);
+  await apply(config, p, progress, run.env, [tag]);
   if (!(await waitReady(run, name))) return 1;
   ctx.io.stdout.write(`ready: node-ctl ssh ${name}\n`);
 };
